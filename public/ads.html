@@ -30,23 +30,36 @@
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand(); }
 
-const statusEl = document.getElementById("status");
-const debugEl = document.getElementById("debug");
-const retryBtn = document.getElementById("retry");
-
+const params = new URLSearchParams(location.search);
+const linkUser = params.get("u");
+const linkTs = params.get("ts");
+const linkSig = params.get("sig");
 const initData = tg ? tg.initData : "";
+
+const hasLink = !!(linkUser && linkTs && linkSig);
+const hasAuth = !!initData || hasLink;
+const sdkReady = typeof show_12353542 === "function";
+
+const statusEl = document.getElementById("status");
+const retryBtn = document.getElementById("retry");
+const debugEl = document.getElementById("debug");
 let busy = false;
 
 debugEl.textContent =
-  "Session length: " + (initData ? initData.length : 0) +
-  " | Ad SDK: " + (typeof show_12353542 === "function" ? "loaded" : "NOT loaded");
+  "Auth: " + (initData ? "telegram" : (hasLink ? "link" : "none")) +
+  " | Ad SDK: " + (sdkReady ? "loaded" : "NOT loaded");
 
 function setStatus(text) { statusEl.textContent = text; }
+
+function authHeaders() {
+  if (initData) return { "X-Telegram-Init-Data": initData };
+  return { "X-Ad-User": linkUser || "", "X-Ad-Ts": linkTs || "", "X-Ad-Sig": linkSig || "" };
+}
 
 async function api(path, body) {
   const res = await fetch(path, {
     method: body ? "POST" : "GET",
-    headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData },
+    headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
     body: body ? JSON.stringify(body) : undefined
   });
   let data = {};
@@ -55,16 +68,28 @@ async function api(path, body) {
   return data;
 }
 
+async function loadMe() {
+  if (!hasAuth) return;
+  try {
+    const data = await api("/api/me");
+    document.getElementById("reward").textContent = data.adReward;
+    document.getElementById("mode").textContent =
+      data.testMode ? "TEST MODE: no spendable DRAGON is paid." : "";
+  } catch (e) {
+    // Not critical: the ad can still run
+  }
+}
+
 async function watchAd() {
   if (busy) return;
 
-  if (!initData) {
-    setStatus("Open this page from the 🎬 Watch Ads button in the bot.");
+  if (!hasAuth) {
+    setStatus("Open this page from the 🎬 Watch Ads button in the bot, then send /start once if the button is old.");
     return;
   }
 
   if (typeof show_12353542 !== "function") {
-    setStatus("The ad provider did not load. Check your internet connection.");
+    setStatus("The ad provider did not load. Check your internet connection, then tap Try again.");
     retryBtn.style.display = "block";
     return;
   }
@@ -91,26 +116,10 @@ async function watchAd() {
   }
 }
 
-async function loadMe() {
-  if (!initData) {
-    setStatus("Open this page from the 🎬 Watch Ads button in the bot.");
-    return;
-  }
-  try {
-    const data = await api("/api/me");
-    document.getElementById("reward").textContent = data.adReward;
-    document.getElementById("mode").textContent =
-      data.testMode ? "TEST MODE: no spendable DRAGON is paid." : "";
-  } catch (e) {
-    setStatus("Could not load your account: " + e.message);
-    return;
-  }
-  watchAd();
-}
-
 retryBtn.addEventListener("click", watchAd);
 
 loadMe();
+watchAd();
 </script>
 </body>
 </html>
