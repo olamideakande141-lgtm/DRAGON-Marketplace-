@@ -36,59 +36,44 @@ const watchBtn = document.getElementById("watch");
 let busy = false;
 
 const initData = tg ? tg.initData : "";
-const unsafeUser = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
-
 debugEl.textContent =
-  "Telegram script: " + (tg ? "yes" : "NO") +
-  " | Session length: " + (initData ? initData.length : 0) +
-  " | Platform: " + (tg && tg.platform ? tg.platform : "unknown") +
-  " | Ad SDK: " + (typeof show_12353542 === "function" ? "loaded" : "NOT loaded") +
-  " | User seen: " + (unsafeUser ? unsafeUser.id : "none");
+  "Session length: " + (initData ? initData.length : 0) +
+  " | Ad SDK: " + (typeof show_12353542 === "function" ? "loaded" : "NOT loaded");
 
 function setStatus(text) { statusEl.textContent = text; }
 
-if (!tg) {
-  setStatus("Telegram did not load on this page. Open it from the 🎬 Watch Ads button in the bot.");
-} else if (!initData) {
-  setStatus("Telegram opened the page but did not send your session. Update the Telegram app, then close this page and tap 🎬 Watch Ads from the bot again.");
+if (!initData) {
+  setStatus("Open this page from the 🎬 Watch Ads button in the bot.");
+  watchBtn.disabled = true;
+}
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  let data = {};
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) throw new Error(data.error || ("Error " + res.status));
+  return data;
 }
 
 async function loadMe() {
   if (!initData) return;
   try {
-    const res = await fetch("/api/me", {
-      headers: { "X-Telegram-Init-Data": initData }
-    });
-    const data = await res.json();
-    if (!res.ok) { setStatus(data.error || "Could not load your account."); return; }
+    const data = await api("/api/me");
     document.getElementById("reward").textContent = data.adReward;
     document.getElementById("mode").textContent =
       data.testMode ? "TEST MODE: no spendable DRAGON is paid." : "";
     setStatus("Ready. Tap Watch Advertisement.");
   } catch (e) {
-    setStatus("Connection error: " + e.message);
+    setStatus("Could not load your account: " + e.message);
   }
-}
-
-async function reportCompletion(sessionId) {
-  const res = await fetch("/api/ad/complete", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Telegram-Init-Data": initData
-    },
-    body: JSON.stringify({ sessionId })
-  });
-  return res.json();
 }
 
 watchBtn.addEventListener("click", async () => {
-  if (busy) return;
-
-  if (!initData) {
-    setStatus("No Telegram session on this page, so the reward cannot be checked. Open it from the bot's 🎬 Watch Ads button.");
-    return;
-  }
+  if (busy || !initData) return;
 
   if (typeof show_12353542 !== "function") {
     setStatus("The ad provider did not load. Check your internet connection and try again.");
@@ -97,17 +82,20 @@ watchBtn.addEventListener("click", async () => {
 
   busy = true;
   watchBtn.disabled = true;
-  setStatus("⏳ Loading advertisement...");
-
   const sessionId = crypto.randomUUID();
 
   try {
-    await show_12353542();
+    setStatus("⏳ Preparing advertisement...");
+    await api("/api/ad/start", { sessionId });
+
+    setStatus("⏳ Loading advertisement...");
+    await show_12353542({ ymid: sessionId });
+
     setStatus("Ad finished. Checking your reward...");
-    const data = await reportCompletion(sessionId);
-    setStatus(data.error ? "❌ " + data.error : "✅ " + data.message);
+    const data = await api("/api/ad/complete", { sessionId });
+    setStatus("✅ " + data.message);
   } catch (e) {
-    setStatus("Advertisement unavailable or not completed: " + (e && e.message ? e.message : "try again later."));
+    setStatus("❌ " + (e && e.message ? e.message : "Advertisement not completed. Please try again."));
   } finally {
     busy = false;
     watchBtn.disabled = false;
