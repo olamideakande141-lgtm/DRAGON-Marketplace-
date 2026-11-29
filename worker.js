@@ -613,10 +613,28 @@ async function handleAction(env, chatId, user, action) {
 
   if (action === "refer") {
     const link = `https://t.me/${env.BOT_USERNAME}?start=${user.id}`;
+
+    const invited = await env.DB.prepare(`
+      SELECT COUNT(*) AS total FROM referrals WHERE referrer_id = ?
+    `).bind(String(user.id)).first();
+
+    const earned = await env.DB.prepare(`
+      SELECT COALESCE(SUM(amount), 0) AS total
+      FROM ledger
+      WHERE telegram_id = ? AND description LIKE 'Referral%'
+    `).bind(String(user.id)).first();
+
     return sendMessage(
       env,
       chatId,
-      `👥 <b>Invite Friends</b>\n\nYour referral link:\n${link}\n\nReward: 2,500 DRAGON after your invited friend joins the required channels and completes their first verified task.\n\nAdvertiser commission: 1% on eligible paid campaigns.`
+      `👥 <b>Invite Friends</b>\n\n` +
+      `Your referral link:\n${link}\n\n` +
+      `📊 <b>Your referral stats</b>\n` +
+      `Invited users: ${fmt(invited?.total)}\n` +
+      `Qualified referrals: 0 (qualification check not connected yet)\n` +
+      `Referral DRAGON earned: ${fmt(earned?.total)}\n\n` +
+      `Reward: 2,500 DRAGON after your invited friend joins the official channel and completes their first verified task.\n\n` +
+      `Advertiser commission: 1% on eligible paid campaigns.`
     );
   }
 
@@ -699,8 +717,9 @@ async function handleMessage(env, message) {
     const parts = text.split(/\s+/);
     const referrer = parts[1] || null;
 
+    // Keep the referrer even if the new user has not joined the channel yet
     if (!(await isMember(env, user.id))) {
-      await registerUser(env, user);
+      await registerUser(env, user, referrer);
       return showJoinMessage(env, chatId);
     }
 
