@@ -22,8 +22,8 @@
 <div class="card">
   <p>Reward: <b id="reward">100</b> DRAGON per completed ad</p>
   <p id="mode" class="test"></p>
-  <div id="status" class="status">Loading advertisement...</div>
-  <button id="retry" style="display:none">▶ Try again</button>
+  <div id="status" class="status">Tap the button to watch an advertisement.</div>
+  <button id="watch">▶ Watch Advertisement</button>
   <div id="debug" class="debug"></div>
 </div>
 <script>
@@ -35,19 +35,16 @@ const linkUser = params.get("u");
 const linkTs = params.get("ts");
 const linkSig = params.get("sig");
 const initData = tg ? tg.initData : "";
-
-const hasLink = !!(linkUser && linkTs && linkSig);
-const hasAuth = !!initData || hasLink;
-const sdkReady = typeof show_12353542 === "function";
+const hasAuth = !!initData || !!(linkUser && linkTs && linkSig);
 
 const statusEl = document.getElementById("status");
-const retryBtn = document.getElementById("retry");
+const watchBtn = document.getElementById("watch");
 const debugEl = document.getElementById("debug");
 let busy = false;
 
 debugEl.textContent =
-  "Auth: " + (initData ? "telegram" : (hasLink ? "link" : "none")) +
-  " | Ad SDK: " + (sdkReady ? "loaded" : "NOT loaded");
+  "Auth: " + (initData ? "telegram" : (hasAuth ? "link" : "none")) +
+  " | Ad SDK: " + (typeof show_12353542 === "function" ? "loaded" : "NOT loaded");
 
 function setStatus(text) { statusEl.textContent = text; }
 
@@ -69,33 +66,33 @@ async function api(path, body) {
 }
 
 async function loadMe() {
-  if (!hasAuth) return;
+  if (!hasAuth) {
+    setStatus("Open this page from the bot's menu.");
+    watchBtn.disabled = true;
+    return;
+  }
   try {
     const data = await api("/api/me");
     document.getElementById("reward").textContent = data.adReward;
     document.getElementById("mode").textContent =
       data.testMode ? "TEST MODE: no spendable DRAGON is paid." : "";
   } catch (e) {
-    // Not critical: the ad can still run
+    setStatus("Could not verify your account: " + e.message);
+    watchBtn.disabled = true;
   }
 }
 
-async function watchAd() {
+// Runs only when the user taps, so the ad is allowed to show
+watchBtn.addEventListener("click", async () => {
   if (busy) return;
 
-  if (!hasAuth) {
-    setStatus("Open this page from the 🎬 Watch Ads button in the bot, then send /start once if the button is old.");
-    return;
-  }
-
   if (typeof show_12353542 !== "function") {
-    setStatus("The ad provider did not load. Check your internet connection, then tap Try again.");
-    retryBtn.style.display = "block";
+    setStatus("The ad provider did not load. Check your connection, then tap again.");
     return;
   }
 
   busy = true;
-  retryBtn.style.display = "none";
+  watchBtn.disabled = true;
   const sessionId = crypto.randomUUID();
 
   try {
@@ -109,17 +106,15 @@ async function watchAd() {
     const data = await api("/api/ad/complete", { sessionId });
     setStatus("✅ " + data.message);
   } catch (e) {
-    setStatus("❌ " + (e && e.message ? e.message : "Advertisement not completed."));
-    retryBtn.style.display = "block";
+    setStatus("❌ " + (e && e.message ? e.message : "Advertisement was not completed. Tap to try again."));
   } finally {
     busy = false;
+    watchBtn.textContent = "▶ Watch next ad";
+    watchBtn.disabled = false;
   }
-}
-
-retryBtn.addEventListener("click", watchAd);
+});
 
 loadMe();
-watchAd();
 </script>
 </body>
 </html>
