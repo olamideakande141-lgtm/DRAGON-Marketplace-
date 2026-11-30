@@ -1,5 +1,8 @@
 const OWNER_ID = "8323896060";
 
+// Maximum DRAGON the owner can credit or debit in one action. Change this number to raise the limit.
+const MAX_ADJUST = 10000000;
+
 const bad = message => Response.json({ error: message }, { status: 400 });
 
 async function verifyWebApp(initData, botToken) {
@@ -141,7 +144,7 @@ async function overview(env) {
     dragonAvailable: await scalar(env, "SELECT COALESCE(SUM(available), 0) FROM balances"),
     activeCampaigns: await scalar(env, "SELECT COUNT(*) FROM campaigns WHERE status = 'active'"),
     pendingCampaigns: await scalar(env, "SELECT COUNT(*) FROM campaigns WHERE status = 'pending_validation'"),
-    adCompletions: await scalar(env, "SELECT COUNT(*) FROM ad_events WHERE status = 'test_completed'"),
+    adCompletions: await scalar(env, "SELECT COUNT(*) FROM ad_events WHERE status IN ('test_rewarded', 'rewarded')"),
     referrals: await scalar(env, "SELECT COUNT(*) FROM referrals"),
     monetagCallbacks: await scalar(env, "SELECT COUNT(*) FROM provider_callbacks")
   });
@@ -177,7 +180,7 @@ async function userDetail(env, id) {
   const ledger = await env.DB.prepare(`
     SELECT amount, description, created_at
     FROM ledger WHERE telegram_id = ?
-    ORDER BY created_at DESC LIMIT 20
+    ORDER BY id DESC LIMIT 20
   `).bind(userId).all();
 
   const referrals = await env.DB.prepare(`
@@ -219,29 +222,42 @@ async function setStatus(request, env, adminId) {
   return Response.json({ ok: true, status: next });
 }
 
+// Owner credit or debit. Every action is capped, needs a reason, and is written to the ledger and audit log.
 async function adjustBalance(request, env, adminId) {
   const body = await request.json();
-  const id = String(body.id || "");
+  const id = String(body.id || "").trim();
   const amount = Number(body.amount);
   const reason = String(body.reason || "").trim();
-  const delta = body.direction === "debit" ? -amount : amount;
+  const direction = body.direction === "debit" ? "debit" : "credit";
 
-  if (!id) return bad("Telegram ID is required.");
-  if (!Number.isInteger(amount) || amount <= 0 || amount > 1000000000) {
-    return bad("Amount must be a whole number above 0.");
+  if (!/^\d{5,15}$/.test(id)) return bad("Enter a valid Telegram ID.");
+  if (!Number.isSafeInteger(amount) || amount <= 0) return bad("Amount must be a whole number above 0.");
+  if (amount > MAX_ADJUST) {
+    return bad(`Amount cannot be more than ${MAX_ADJUST.toLocaleString()} DRAGON in one action.`);
   }
   if (reason.length < 5) return bad("Reason must be at least 5 characters.");
+
+  const user = await env.DB.prepare(`
+    SELECT telegram_id FROM users WHERE telegram_id = ?
+  `).bind(id).first();
+
+  if (!user) return Response.json({ error: "User not found" }, { status: 404 });
+
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)
+  `).bind(id).run();
 
   const before = await env.DB.prepare(`
     SELECT available FROM balances WHERE telegram_id = ?
   `).bind(id).first();
 
-  if (!before) return Response.json({ error: "User balance record not found" }, { status: 404 });
+  const previous = Number(before?.available || 0);
+  const delta = direction === "debit" ? -amount : amount;
+  const next = previous + delta;
 
-  if (before.available + delta < 0) {
-    return bad("This debit would make the balance negative.");
-  }
+  if (next < 0) return bad("This debit would make the balance negative.");
 
+  // The WHERE clause keeps the balance from going negative if two requests run at once
   const update = await env.DB.prepare(`
     UPDATE balances SET available = available + ?
     WHERE telegram_id = ? AND available + ? >= 0
@@ -251,16 +267,14 @@ async function adjustBalance(request, env, adminId) {
     return bad("The balance changed during this request. Please try again.");
   }
 
-  const newBalance = before.available + delta;
-
   await env.DB.prepare(`
     INSERT INTO ledger (telegram_id, amount, description, created_at)
     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-  `).bind(id, delta, "Admin adjustment: " + reason).run();
+  `).bind(id, delta, `Admin ${direction}: ${reason}`).run();
 
-  await writeAudit(env, adminId, "balance_adjustment", id, before.available, newBalance, reason);
+  await writeAudit(env, adminId, `balance_${direction}`, id, previous, next, reason);
 
-  return Response.json({ ok: true, previous: before.available, new: newBalance });
+  return Response.json({ ok: true, previous, new: next });
 }
 
 async function listCampaigns(env) {
