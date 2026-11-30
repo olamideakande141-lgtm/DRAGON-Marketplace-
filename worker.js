@@ -59,8 +59,39 @@ async function sendMessage(env, chatId, text, keyboard = null) {
   return telegram(env, "sendMessage", data);
 }
 
-function menuKeyboard(env) {
-  const adsUrl = `${env.PUBLIC_BASE_URL}/ads.html`;
+// ---------- SIGNED AD LINK (fallback when Telegram does not pass the login) ----------
+
+async function hmacHex(key, message) {
+  const enc = new TextEncoder();
+  const k = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(key),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", k, enc.encode(message));
+  return [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function makeAdToken(env, userId) {
+  const ts = String(Math.floor(Date.now() / 1000));
+  const user = String(userId);
+  const sig = await hmacHex(env.BOT_TOKEN, `ad:${user}:${ts}`);
+  return { user, ts, sig };
+}
+
+async function verifyAdToken(env, user, ts, sig) {
+  if (!user || !ts || !sig) return false;
+  const age = Math.floor(Date.now() / 1000) - Number(ts);
+  if (!(age >= -60 && age <= 3600)) return false;
+  const expected = await hmacHex(env.BOT_TOKEN, `ad:${user}:${ts}`);
+  return expected === sig;
+}
+
+async function menuKeyboard(env, userId) {
+  const t = await makeAdToken(env, userId);
+  const adsUrl = `${env.PUBLIC_BASE_URL}/ads.html?u=${t.user}&ts=${t.ts}&sig=${t.sig}`;
 
   return {
     keyboard: [
@@ -150,12 +181,13 @@ async function showJoinMessage(env, chatId) {
   );
 }
 
-async function showHome(env, chatId) {
+async function showHome(env, chatId, userId) {
+  const keyboard = await menuKeyboard(env, userId);
   return sendMessage(
     env,
     chatId,
     "🐉 <b>DRAGON Marketplace</b>\n\nEarn. Promote. Grow.\n\nChoose an option from the menu below.",
-    menuKeyboard(env)
+    keyboard
   );
 }
 
@@ -541,7 +573,7 @@ async function handleDraftText(env, chatId, user, draft, text) {
 
 async function handleAction(env, chatId, user, action) {
   if (action === "menu") {
-    return showHome(env, chatId);
+    return showHome(env, chatId, user.id);
   }
 
   if (action === "promote") {
@@ -687,7 +719,7 @@ async function handleCallback(env, callback) {
       return sendMessage(env, chatId, "❌ You have not joined the official channel yet.");
     }
     await registerUser(env, user);
-    return showHome(env, chatId);
+    return showHome(env, chatId, user.id);
   }
 
   if (!(await isMember(env, user.id))) {
@@ -724,7 +756,7 @@ async function handleMessage(env, message) {
     }
 
     await registerUser(env, user, referrer);
-    return showHome(env, chatId);
+    return showHome(env, chatId, user.id);
   }
 
   if (!(await isMember(env, user.id))) {
@@ -751,10 +783,56 @@ async function handleMessage(env, message) {
     return sendMessage(env, chatId, "Use the menu at the bottom to access DRAGON Marketplace.\n\nSupport: " + SUPPORT);
   }
 
-  return showHome(env, chatId);
+  return showHome(env, chatId, user.id);
 }
 
-// ---------- MONETAG POSTBACK (credits only verified, matched rewards) ----------
+// ---------- REWARD SETTLEMENT ----------
+// A reward is paid only when BOTH happen, in either order:
+//   1. the user's page confirms the ad finished (client_completed)
+//   2. Monetag sends a valued postback for the same session (postback_seen)
+
+async function settleAd(env, sessionId, userId) {
+  const isTest = env.ADS_TEST_MODE === "true";
+  const finalStatus = isTest ? "test_rewarded" : "rewarded";
+
+  const claim = await env.DB.prepare(`
+    UPDATE ad_events SET status = ?
+    WHERE session_id = ? AND telegram_id = ?
+      AND status IN ('postback_seen', 'client_completed')
+  `).bind(finalStatus, sessionId, String(userId)).run();
+
+  if (!claim.meta || claim.meta.changes !== 1) {
+    return false;
+  }
+
+  if (isTest) {
+    await env.DB.prepare(`
+      UPDATE balances SET test_credits = test_credits + ? WHERE telegram_id = ?
+    `).bind(AD_REWARD, String(userId)).run();
+    return true;
+  }
+
+  await env.DB.batch([
+    env.DB.prepare(`
+      UPDATE balances SET available = available + ? WHERE telegram_id = ?
+    `).bind(AD_REWARD, String(userId)),
+
+    env.DB.prepare(`
+      INSERT INTO ledger (telegram_id, amount, description, created_at)
+      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    `).bind(String(userId), AD_REWARD, "Monetag rewarded ad")
+  ]);
+
+  return true;
+}
+
+async function setCallbackStatus(env, eventKey, status) {
+  await env.DB.prepare(`
+    UPDATE provider_callbacks SET status = ? WHERE provider = 'monetag' AND event_id = ?
+  `).bind(status, eventKey).run();
+}
+
+// ---------- MONETAG POSTBACK ----------
 
 async function handleMonetagPostback(request, env) {
   const url = new URL(request.url);
@@ -798,50 +876,31 @@ async function handleMonetagPostback(request, env) {
     SELECT session_id, telegram_id, status FROM ad_events WHERE session_id = ?
   `).bind(ymid).first();
 
-  if (!session || session.status !== "pending_verification" || String(session.telegram_id) !== telegramId) {
-    await env.DB.prepare(`
-      UPDATE provider_callbacks SET status = 'no_matching_session' WHERE provider = 'monetag' AND event_id = ?
-    `).bind(eventKey).run();
+  // If Telegram sent an ID, it must match the session owner. The ymid is a random UUID we issued.
+  if (!session || (telegramId && String(session.telegram_id) !== telegramId)) {
+    await setCallbackStatus(env, eventKey, "no_matching_session");
     return new Response("OK");
   }
 
-  if (env.ADS_TEST_MODE === "true") {
+  if (session.status === "pending_verification") {
+    // Postback came first: wait for the page to confirm the ad finished
     await env.DB.prepare(`
-      UPDATE provider_callbacks SET status = 'test_mode_no_credit' WHERE provider = 'monetag' AND event_id = ?
-    `).bind(eventKey).run();
+      UPDATE ad_events SET status = 'postback_seen'
+      WHERE session_id = ? AND status = 'pending_verification'
+    `).bind(ymid).run();
+    await setCallbackStatus(env, eventKey, "waiting_for_client");
     return new Response("OK");
   }
 
-  // Claim the session first, so the same ad can never be paid twice
-  const claim = await env.DB.prepare(`
-    UPDATE ad_events SET status = 'rewarded'
-    WHERE session_id = ? AND status = 'pending_verification'
-  `).bind(ymid).run();
-
-  if (!claim.meta || claim.meta.changes !== 1) {
-    await env.DB.prepare(`
-      UPDATE provider_callbacks SET status = 'duplicate_ignored' WHERE provider = 'monetag' AND event_id = ?
-    `).bind(eventKey).run();
+  if (session.status === "client_completed") {
+    // Page confirmed first: this postback completes the pair
+    const credited = await settleAd(env, ymid, session.telegram_id);
+    await setCallbackStatus(env, eventKey, credited ? "credited" : "duplicate_ignored");
+    console.log("MONETAG REWARD SETTLED", ymid, credited);
     return new Response("OK");
   }
 
-  await env.DB.batch([
-    env.DB.prepare(`
-      UPDATE balances SET available = available + ? WHERE telegram_id = ?
-    `).bind(AD_REWARD, telegramId),
-
-    env.DB.prepare(`
-      INSERT INTO ledger (telegram_id, amount, description, created_at)
-      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-    `).bind(telegramId, AD_REWARD, "Monetag rewarded ad")
-  ]);
-
-  await env.DB.prepare(`
-    UPDATE provider_callbacks SET status = 'credited' WHERE provider = 'monetag' AND event_id = ?
-  `).bind(eventKey).run();
-
-  console.log("MONETAG REWARD CREDITED", ymid, telegramId);
-
+  await setCallbackStatus(env, eventKey, "duplicate_ignored");
   return new Response("OK");
 }
 
@@ -907,17 +966,36 @@ async function verifyWebApp(initData, botToken) {
   }
 }
 
-async function handleApi(request, env) {
+// Identifies the user from either Telegram's login data or the signed bot link
+async function identifyUser(request, env) {
   const initData = request.headers.get("X-Telegram-Init-Data");
-  const user = await verifyWebApp(initData, env.BOT_TOKEN);
-
-  if (!user?.id) {
-    return Response.json({ error: "Invalid Telegram session" }, { status: 401 });
+  if (initData) {
+    const user = await verifyWebApp(initData, env.BOT_TOKEN);
+    if (user?.id) {
+      await registerUser(env, user);
+      return String(user.id);
+    }
   }
 
-  const id = String(user.id);
+  const adUser = request.headers.get("X-Ad-User");
+  const adTs = request.headers.get("X-Ad-Ts");
+  const adSig = request.headers.get("X-Ad-Sig");
+  if (await verifyAdToken(env, adUser, adTs, adSig)) {
+    await env.DB.prepare(`
+      INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)
+    `).bind(adUser).run();
+    return adUser;
+  }
 
-  await registerUser(env, user);
+  return null;
+}
+
+async function handleApi(request, env) {
+  const id = await identifyUser(request, env);
+
+  if (!id) {
+    return Response.json({ error: "Could not verify your account. Open Watch Ads from the bot menu." }, { status: 401 });
+  }
 
   const url = new URL(request.url);
 
@@ -959,7 +1037,7 @@ async function handleApi(request, env) {
     return Response.json({ ok: true });
   }
 
-  // Step 2 of an ad: called after the ad finishes in the browser
+  // Step 2 of an ad: the page reports the ad finished. This does NOT pay by itself.
   if (url.pathname === "/api/ad/complete" && request.method === "POST") {
     let body;
     try {
@@ -974,28 +1052,6 @@ async function handleApi(request, env) {
       return Response.json({ error: "Invalid session" }, { status: 400 });
     }
 
-    if (env.ADS_TEST_MODE === "true") {
-      const claim = await env.DB.prepare(`
-        UPDATE ad_events SET status = 'test_completed'
-        WHERE session_id = ? AND telegram_id = ? AND status = 'pending_verification'
-      `).bind(sessionId, id).run();
-
-      if (!claim.meta || claim.meta.changes !== 1) {
-        return Response.json({ error: "No pending ad for this session." }, { status: 409 });
-      }
-
-      await env.DB.prepare(`
-        UPDATE balances SET test_credits = test_credits + ? WHERE telegram_id = ?
-      `).bind(AD_REWARD, id).run();
-
-      return Response.json({
-        success: true,
-        test: true,
-        reward: AD_REWARD,
-        message: "Test ad completed. No spendable DRAGON was paid."
-      });
-    }
-
     const row = await env.DB.prepare(`
       SELECT status FROM ad_events WHERE session_id = ? AND telegram_id = ?
     `).bind(sessionId, id).first();
@@ -1004,12 +1060,40 @@ async function handleApi(request, env) {
       return Response.json({ error: "Unknown ad session." }, { status: 404 });
     }
 
+    if (row.status === "pending_verification") {
+      await env.DB.prepare(`
+        UPDATE ad_events SET status = 'client_completed'
+        WHERE session_id = ? AND telegram_id = ? AND status = 'pending_verification'
+      `).bind(sessionId, id).run();
+    } else if (row.status === "postback_seen") {
+      await settleAd(env, sessionId, id);
+    }
+
+    const after = await env.DB.prepare(`
+      SELECT status FROM ad_events WHERE session_id = ? AND telegram_id = ?
+    `).bind(sessionId, id).first();
+
+    if (after?.status === "test_rewarded") {
+      return Response.json({
+        success: true,
+        test: true,
+        reward: AD_REWARD,
+        message: "Test reward added. No spendable DRAGON was paid."
+      });
+    }
+
+    if (after?.status === "rewarded") {
+      return Response.json({
+        success: true,
+        reward: AD_REWARD,
+        message: "Reward credited to your balance."
+      });
+    }
+
     return Response.json({
       success: true,
-      pending: row.status !== "rewarded",
-      message: row.status === "rewarded"
-        ? "Reward credited to your balance."
-        : "Ad recorded. Waiting for Monetag confirmation."
+      pending: true,
+      message: "Ad watched. Waiting for Monetag confirmation."
     });
   }
 
