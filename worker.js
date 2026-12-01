@@ -617,9 +617,12 @@ async function cancelCampaign(env, chatId, user, campaignId) {
 
 async function listCampaigns(env, chatId, user, title, withCancel = false) {
   const rows = await env.DB.prepare(`
-    SELECT id, campaign_type, destination, quantity, total_cost, status
-    FROM campaigns WHERE advertiser_id = ?
-    ORDER BY id DESC LIMIT 10
+    SELECT c.id, c.campaign_type, c.destination, c.quantity, c.total_cost, c.status,
+           COALESCE(r.reserved, 0) AS reserved, COALESCE(r.spent, 0) AS spent
+    FROM campaigns c
+    LEFT JOIN campaign_reserves r ON r.campaign_id = c.id
+    WHERE c.advertiser_id = ?
+    ORDER BY c.id DESC LIMIT 10
   `).bind(String(user.id)).all();
 
   const list = rows.results || [];
@@ -628,11 +631,20 @@ async function listCampaigns(env, chatId, user, title, withCancel = false) {
     return sendMessage(env, chatId, `${title}\n\nNo campaigns yet.`, promoKeyboard());
   }
 
-  const lines = list.map(c =>
-    `<b>#${c.id}</b> · ${esc(c.destination)}\n` +
-    `${esc(CAMPAIGN_TYPES[c.campaign_type]?.label || c.campaign_type)} · ${fmt(c.quantity)} people · ${fmt(c.total_cost)} DRAGON\n` +
-    `Status: ${esc(String(c.status).replace(/_/g, " "))}`
-  );
+  const lines = list.map(c => {
+    const unit = CAMPAIGN_TYPES[c.campaign_type]?.unit || 0;
+    const joined = unit ? Math.floor(Number(c.spent) / unit) : 0;
+    const remaining = Math.max(0, Number(c.quantity) - joined);
+    const budgetLeft = Math.max(0, Number(c.reserved) - Number(c.spent));
+
+    return (
+      `<b>#${c.id}</b> · ${esc(c.destination)}\n` +
+      `${esc(CAMPAIGN_TYPES[c.campaign_type]?.label || c.campaign_type)}\n` +
+      `Joined: <b>${fmt(joined)}</b> of ${fmt(c.quantity)} · ${fmt(remaining)} left\n` +
+      `Budget left: ${fmt(budgetLeft)} DRAGON of ${fmt(c.total_cost)}\n` +
+      `Status: ${esc(String(c.status).replace(/_/g, " "))}`
+    );
+  });
 
   const cancelRows = withCancel
     ? list
@@ -784,4 +796,600 @@ async function handleDraftText(env, chatId, user, draft, text) {
   return sendMessage(
     env,
     chatId,
-    "Please use
+    "Please use the buttons above, or tap Cancel to stop.",
+    cancelKeyboard()
+  );
+}
+
+// ---------- MAIN ACTIONS ----------
+
+async function handleAction(env, chatId, user, action) {
+  if (action === "menu") {
+    return showHome(env, chatId, user.id);
+  }
+
+  if (action === "promote") {
+    return showPromoteMenu(env, chatId, user);
+  }
+
+  if (action === "balance") {
+    const balance = await getBalance(env, user.id);
+    return sendMessage(
+      env,
+      chatId,
+      `💰 <b>Your DRAGON Balance</b>\n\nAvailable: <b>${fmt(balance?.available)} DRAGON</b>\nReserved for campaigns: ${fmt(balance?.reserved)} DRAGON\nTest credits: ${fmt(balance?.test_credits)} DRAGON`
+    );
+  }
+
+  if (action === "deposit") {
+    return sendMessage(
+      env,
+      chatId,
+      "🪙 <b>Choose a deposit network</b>\n\nSelect the network you will send from. You will then see only the address for that network.\n\nMinimum deposit: 5 USDT equivalent.",
+      {
+        inline_keyboard: [
+          [{ text: "₿ Bitcoin (BTC)", callback_data: "dep_btc" }],
+          [{ text: "💵 USDT TRC20", callback_data: "dep_trc20" }],
+          [{ text: "💵 USDT BEP20", callback_data: "dep_bep20" }]
+        ]
+      }
+    );
+  }
+
+  if (action === "dep_btc" || action === "dep_trc20" || action === "dep_bep20") {
+    const networks = {
+      dep_btc: {
+        name: "Bitcoin (BTC)",
+        address: env.BTC_ADDRESS,
+        warning: "Send only Bitcoin (BTC) to this address. Other coins or tokens may be lost."
+      },
+      dep_trc20: {
+        name: "USDT TRC20 (Tron network)",
+        address: env.USDT_TRC20_ADDRESS,
+        warning: "Send only USDT on the TRC20 (Tron) network. Other networks may be lost."
+      },
+      dep_bep20: {
+        name: "USDT BEP20 (BNB Smart Chain)",
+        address: env.USDT_BEP20_ADDRESS,
+        warning: "Send only USDT on the BEP20 (BNB Smart Chain) network. Other networks may be lost."
+      }
+    };
+
+    const net = networks[action];
+
+    await sendMessage(env, chatId, "⏳ Loading your " + net.name + " address...");
+    await new Promise(resolve => setTimeout(resolve, 5000));
+
+    return sendMessage(
+      env,
+      chatId,
+      "🪙 <b>" + net.name + " deposit address</b>\n\n<code>" + (net.address || "Not configured") + "</code>\n\n⚠️ " + net.warning + "\n\nMinimum deposit: 5 USDT equivalent.\n\nTap the address to copy it."
+    );
+  }
+
+  if (action === "earn") {
+    const blockedUntil = await earnBlockedUntil(env, user.id);
+    if (blockedUntil) return sendMessage(env, chatId, earnBlockText(blockedUntil));
+    return showEarnMenu(env, chatId, user);
+  }
+
+  if (action === "refer") {
+    const link = `https://t.me/${env.BOT_USERNAME}?start=${user.id}`;
+
+    const invited = await env.DB.prepare(`
+      SELECT COUNT(*) AS total FROM referrals WHERE referrer_id = ?
+    `).bind(String(user.id)).first();
+
+    const earned = await env.DB.prepare(`
+      SELECT COALESCE(SUM(amount), 0) AS total
+      FROM ledger
+      WHERE telegram_id = ? AND description LIKE 'Referral%'
+    `).bind(String(user.id)).first();
+
+    return sendMessage(
+      env,
+      chatId,
+      `👥 <b>Invite Friends</b>\n\n` +
+      `Your referral link:\n${link}\n\n` +
+      `📊 <b>Your referral stats</b>\n` +
+      `Invited users: ${fmt(invited?.total)}\n` +
+      `Qualified referrals: 0 (qualification check not connected yet)\n` +
+      `Referral DRAGON earned: ${fmt(earned?.total)}\n\n` +
+      `Reward: 2,500 DRAGON after your invited friend joins the official channel and completes their first verified task.\n\n` +
+      `Advertiser commission: 1% on eligible paid campaigns.`
+    );
+  }
+
+  if (action === "history") {
+    const rows = await env.DB.prepare(`
+      SELECT amount, description, created_at
+      FROM ledger
+      WHERE telegram_id = ?
+      ORDER BY id DESC LIMIT 10
+    `).bind(String(user.id)).all();
+
+    const history = rows.results || [];
+
+    if (!history.length) {
+      return sendMessage(env, chatId, "📜 No transactions yet.");
+    }
+
+    const lines = history.map(item =>
+      `${item.amount > 0 ? "+" : ""}${item.amount} DRAGON — ${esc(item.description)}`
+    );
+
+    return sendMessage(env, chatId, "📜 <b>Recent History</b>\n\n" + lines.join("\n"));
+  }
+
+  if (action === "support") {
+    return sendMessage(
+      env,
+      chatId,
+      "🆘 <b>Support</b>\n\nTap the button below to contact our support team.",
+      {
+        inline_keyboard: [
+          [{ text: "💬 Open Support Chat", url: SUPPORT }]
+        ]
+      }
+    );
+  }
+}
+
+async function handleCallback(env, callback) {
+  const data = callback.data;
+  const chatId = callback.message.chat.id;
+  const user = callback.from;
+
+  await telegram(env, "answerCallbackQuery", {
+    callback_query_id: callback.id
+  });
+
+  if (data === "check_join") {
+    if (!(await isMember(env, user.id))) {
+      return sendMessage(env, chatId, "❌ You have not joined the official channel yet.");
+    }
+    await registerUser(env, user);
+    return showHome(env, chatId, user.id);
+  }
+
+  if (!(await isMember(env, user.id))) {
+    return showJoinMessage(env, chatId);
+  }
+
+  await registerUser(env, user);
+
+  if (data.startsWith("earn_cat_") || data === "earn_back" || data.startsWith("task_check_")) {
+    const blockedUntil = await earnBlockedUntil(env, user.id);
+    if (blockedUntil) return sendMessage(env, chatId, earnBlockText(blockedUntil));
+  }
+
+  if (data.startsWith("earn_cat_")) {
+    return showCategory(env, chatId, user, data.replace("earn_cat_", ""));
+  }
+
+  if (data === "earn_back") {
+    return showEarnMenu(env, chatId, user);
+  }
+
+  if (data.startsWith("task_check_")) {
+    return checkTask(env, chatId, user, data.replace("task_check_", ""));
+  }
+
+  if (data.startsWith("promo_")) {
+    return handlePromoCallback(env, chatId, user, data);
+  }
+
+  return handleAction(env, chatId, user, data);
+}
+
+async function handleMessage(env, message) {
+  if (!message.text) return;
+
+  const chatId = message.chat.id;
+  const user = message.from;
+  const text = message.text.trim();
+
+  // Owner-only admin command. Checked before membership so the owner always reaches it.
+  if (text === "/admin") return handleAdminMessage(env, message);
+
+  if (text.startsWith("/start")) {
+    const parts = text.split(/\s+/);
+    const referrer = parts[1] || null;
+
+    // Keep the referrer even if the new user has not joined the channel yet
+    if (!(await isMember(env, user.id))) {
+      await registerUser(env, user, referrer);
+      return showJoinMessage(env, chatId);
+    }
+
+    await registerUser(env, user, referrer);
+    return showHome(env, chatId, user.id);
+  }
+
+  if (!(await isMember(env, user.id))) {
+    return showJoinMessage(env, chatId);
+  }
+
+  await registerUser(env, user);
+
+  if (MENU[text]) {
+    await deleteDraft(env, user.id);
+    return handleAction(env, chatId, user, MENU[text]);
+  }
+
+  const draft = await getDraft(env, user.id);
+  if (draft) {
+    return handleDraftText(env, chatId, user, draft, text);
+  }
+
+  if (text === "/balance") {
+    return handleAction(env, chatId, user, "balance");
+  }
+
+  if (text === "/help") {
+    return sendMessage(env, chatId, "Use the menu at the bottom to access DRAGON Marketplace.\n\nSupport: " + SUPPORT);
+  }
+
+  return showHome(env, chatId, user.id);
+}
+
+// ---------- REWARD SETTLEMENT (ads) ----------
+// A reward is paid only when BOTH happen, in either order:
+//   1. the user's page confirms the ad finished (client_completed)
+//   2. Monetag sends a valued postback for the same session (postback_seen)
+
+async function settleAd(env, sessionId, userId) {
+  const isTest = env.ADS_TEST_MODE === "true";
+  const finalStatus = isTest ? "test_rewarded" : "rewarded";
+
+  const claim = await env.DB.prepare(`
+    UPDATE ad_events SET status = ?
+    WHERE session_id = ? AND telegram_id = ?
+      AND status IN ('postback_seen', 'client_completed')
+  `).bind(finalStatus, sessionId, String(userId)).run();
+
+  if (!claim.meta || claim.meta.changes !== 1) {
+    return false;
+  }
+
+  if (isTest) {
+    await env.DB.prepare(`
+      UPDATE balances SET test_credits = test_credits + ? WHERE telegram_id = ?
+    `).bind(AD_REWARD, String(userId)).run();
+    return true;
+  }
+
+  await env.DB.batch([
+    env.DB.prepare(`
+      UPDATE balances SET available = available + ? WHERE telegram_id = ?
+    `).bind(AD_REWARD, String(userId)),
+
+    env.DB.prepare(`
+      INSERT INTO ledger (telegram_id, amount, description, created_at)
+      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    `).bind(String(userId), AD_REWARD, "Monetag rewarded ad")
+  ]);
+
+  return true;
+}
+
+async function setCallbackStatus(env, eventKey, status) {
+  await env.DB.prepare(`
+    UPDATE provider_callbacks SET status = ? WHERE provider = 'monetag' AND event_id = ?
+  `).bind(status, eventKey).run();
+}
+
+// ---------- MONETAG POSTBACK ----------
+
+async function handleMonetagPostback(request, env) {
+  const url = new URL(request.url);
+
+  if (!env.MONETAG_POSTBACK_SECRET || url.searchParams.get("secret") !== env.MONETAG_POSTBACK_SECRET) {
+    return new Response("Forbidden", { status: 403 });
+  }
+
+  const p = Object.fromEntries(url.searchParams.entries());
+  delete p.secret;
+
+  const ymid = String(p.ymid || "");
+  const telegramId = String(p.telegram_id || "");
+
+  if (!ymid) {
+    return new Response("Missing ymid", { status: 400 });
+  }
+
+  const zoneOk = String(p.zone_id || "") === AD_ZONE_ID;
+  const rewardable = p.reward_event_type === "valued" && zoneOk;
+
+  const eventKey = [ymid, p.event_type || "", p.reward_event_type || "", telegramId].join(":");
+
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO provider_callbacks
+      (provider, event_id, telegram_id, payload, status, received_at)
+    VALUES ('monetag', ?, ?, ?, ?, CURRENT_TIMESTAMP)
+  `).bind(
+    eventKey,
+    telegramId || null,
+    JSON.stringify(p),
+    rewardable ? "reward_candidate" : "not_rewardable"
+  ).run();
+
+  if (!rewardable) {
+    return new Response("OK");
+  }
+
+  const session = await env.DB.prepare(`
+    SELECT session_id, telegram_id, status FROM ad_events WHERE session_id = ?
+  `).bind(ymid).first();
+
+  if (!session || (telegramId && String(session.telegram_id) !== telegramId)) {
+    await setCallbackStatus(env, eventKey, "no_matching_session");
+    return new Response("OK");
+  }
+
+  if (session.status === "pending_verification") {
+    await env.DB.prepare(`
+      UPDATE ad_events SET status = 'postback_seen'
+      WHERE session_id = ? AND status = 'pending_verification'
+    `).bind(ymid).run();
+    await setCallbackStatus(env, eventKey, "waiting_for_client");
+    return new Response("OK");
+  }
+
+  if (session.status === "client_completed") {
+    const credited = await settleAd(env, ymid, session.telegram_id);
+    await setCallbackStatus(env, eventKey, credited ? "credited" : "duplicate_ignored");
+    console.log("MONETAG REWARD SETTLED", ymid, credited);
+    return new Response("OK");
+  }
+
+  await setCallbackStatus(env, eventKey, "duplicate_ignored");
+  return new Response("OK");
+}
+
+// ---------- WEB APP AUTH AND API ----------
+
+async function verifyWebApp(initData, botToken) {
+  if (!initData || !botToken) return null;
+
+  const params = new URLSearchParams(initData);
+  const hash = params.get("hash");
+  if (!hash) return null;
+
+  params.delete("hash");
+
+  const checkString = [...params.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+
+  const encoder = new TextEncoder();
+
+  const secretKey = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode("WebAppData"),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+
+  const secret = await crypto.subtle.sign(
+    "HMAC",
+    secretKey,
+    encoder.encode(botToken)
+  );
+
+  const key = await crypto.subtle.importKey(
+    "raw",
+    secret,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+
+  const calculated = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    encoder.encode(checkString)
+  );
+
+  const calculatedHash = [...new Uint8Array(calculated)]
+    .map(b => b.toString(16).padStart(2, "0"))
+    .join("");
+
+  if (calculatedHash !== hash) return null;
+
+  const authDate = Number(params.get("auth_date"));
+  if (!authDate || Date.now() / 1000 - authDate > 86400) return null;
+
+  try {
+    return JSON.parse(params.get("user"));
+  } catch {
+    return null;
+  }
+}
+
+async function identifyUser(request, env) {
+  const initData = request.headers.get("X-Telegram-Init-Data");
+  if (initData) {
+    const user = await verifyWebApp(initData, env.BOT_TOKEN);
+    if (user?.id) {
+      await registerUser(env, user);
+      return String(user.id);
+    }
+  }
+
+  const adUser = request.headers.get("X-Ad-User");
+  const adTs = request.headers.get("X-Ad-Ts");
+  const adSig = request.headers.get("X-Ad-Sig");
+  if (await verifyAdToken(env, adUser, adTs, adSig)) {
+    await env.DB.prepare(`
+      INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)
+    `).bind(adUser).run();
+    return adUser;
+  }
+
+  return null;
+}
+
+async function handleApi(request, env) {
+  const id = await identifyUser(request, env);
+
+  if (!id) {
+    return Response.json({ error: "Could not verify your account. Open Watch Ads from the bot menu." }, { status: 401 });
+  }
+
+  const url = new URL(request.url);
+
+  if (url.pathname === "/api/me") {
+    const balance = await getBalance(env, id);
+    return Response.json({
+      available: balance?.available || 0,
+      testCredits: balance?.test_credits || 0,
+      adReward: AD_REWARD,
+      testMode: env.ADS_TEST_MODE === "true"
+    });
+  }
+
+  if (url.pathname === "/api/ad/start" && request.method === "POST") {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return Response.json({ error: "Invalid JSON" }, { status: 400 });
+    }
+
+    const sessionId = String(body.sessionId || "");
+
+    if (!/^[a-zA-Z0-9-]{10,100}$/.test(sessionId)) {
+      return Response.json({ error: "Invalid session" }, { status: 400 });
+    }
+
+    try {
+      await env.DB.prepare(`
+        INSERT INTO ad_events
+          (session_id, telegram_id, status, created_at)
+        VALUES (?, ?, 'pending_verification', CURRENT_TIMESTAMP)
+      `).bind(sessionId, id).run();
+    } catch {
+      return Response.json({ error: "Duplicate ad session" }, { status: 409 });
+    }
+
+    return Response.json({ ok: true });
+  }
+
+  if (url.pathname === "/api/ad/complete" && request.method === "POST") {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return Response.json({ error: "Invalid JSON" }, { status: 400 });
+    }
+
+    const sessionId = String(body.sessionId || "");
+
+    if (!/^[a-zA-Z0-9-]{10,100}$/.test(sessionId)) {
+      return Response.json({ error: "Invalid session" }, { status: 400 });
+    }
+
+    const row = await env.DB.prepare(`
+      SELECT status FROM ad_events WHERE session_id = ? AND telegram_id = ?
+    `).bind(sessionId, id).first();
+
+    if (!row) {
+      return Response.json({ error: "Unknown ad session." }, { status: 404 });
+    }
+
+    if (row.status === "pending_verification") {
+      await env.DB.prepare(`
+        UPDATE ad_events SET status = 'client_completed'
+        WHERE session_id = ? AND telegram_id = ? AND status = 'pending_verification'
+      `).bind(sessionId, id).run();
+    } else if (row.status === "postback_seen") {
+      await settleAd(env, sessionId, id);
+    }
+
+    const after = await env.DB.prepare(`
+      SELECT status FROM ad_events WHERE session_id = ? AND telegram_id = ?
+    `).bind(sessionId, id).first();
+
+    if (after?.status === "test_rewarded") {
+      return Response.json({
+        success: true,
+        test: true,
+        reward: AD_REWARD,
+        message: "Test reward added. No spendable DRAGON was paid."
+      });
+    }
+
+    if (after?.status === "rewarded") {
+      return Response.json({
+        success: true,
+        reward: AD_REWARD,
+        message: "Reward credited to your balance."
+      });
+    }
+
+    return Response.json({
+      success: true,
+      pending: true,
+      message: "Ad watched. Waiting for Monetag confirmation."
+    });
+  }
+
+  return Response.json({ error: "Not found" }, { status: 404 });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/health") {
+      return Response.json({ status: "online", app: "DRAGON Marketplace" });
+    }
+
+    if (url.pathname === "/monetag-postback" && request.method === "GET") {
+      return handleMonetagPostback(request, env);
+    }
+
+    if (url.pathname === "/telegram-webhook" && request.method === "POST") {
+      const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+
+      if (!env.WEBHOOK_SECRET || secret !== env.WEBHOOK_SECRET) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+
+      const update = await request.json();
+      console.log("UPDATE", JSON.stringify(update).slice(0, 300));
+
+      try {
+        if (update.message) await handleMessage(env, update.message);
+        if (update.callback_query) await handleCallback(env, update.callback_query);
+        if (update.message_reaction) await recordReaction(env, update.message_reaction);
+      } catch (error) {
+        console.log("UPDATE ERROR", String(error && error.stack ? error.stack : error));
+      }
+
+      return new Response("OK");
+    }
+
+    if (url.pathname.startsWith("/admin-api/")) {
+      return handleAdminApi(request, env);
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      return handleApi(request, env);
+    }
+
+    if (env.ASSETS) {
+      return env.ASSETS.fetch(request);
+    }
+
+    return new Response("DRAGON Marketplace is running.");
+  },
+
+  // Runs every hour (see wrangler.toml)
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runMembershipSweep(env));
+  }
+};
