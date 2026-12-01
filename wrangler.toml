@@ -16,6 +16,9 @@ enabled = true
 invocation_logs = true
 persist = true
 
+[triggers]
+crons = ["0 * * * *"]
+
 [vars]
 BOT_USERNAME = "dragon_promotion_bot"
 PUBLIC_BASE_URL = "https://royal-cherry-04c7dragonmarketplace.olamideakande141.workers.dev"
@@ -23,4 +26,3 @@ ADS_TEST_MODE = "true"
 BTC_ADDRESS = "bc1q5tueekneell0twuaavs9gsacmehtr002g060m2"
 USDT_TRC20_ADDRESS = "TBTz7KMsaJExn6yb6rXyzFPSdzuwaoLN6h"
 USDT_BEP20_ADDRESS = "0x5eD3cA649EEA0832B3Ed22B3342Db6076071dFEe"
- 
