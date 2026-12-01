@@ -6,17 +6,17 @@ const SUPPORT = "https://t.me/dragon_supports_bot";
 const AD_REWARD = 100;
 const AD_ZONE_ID = "12353542";
 
-const SUBSCRIBER_UNIT_PRICE = 750;
 const SUBSCRIBER_MIN_QTY = 50;
 const QTY_PRESETS = [50, 100, 250, 500, 1000];
 
+// unit = DRAGON the advertiser pays per person. null = not priced yet.
 const CAMPAIGN_TYPES = {
-  channel: { label: "📢 Channel Promotion", kind: "subscriber" },
-  group: { label: "👥 Group Promotion", kind: "subscriber" },
-  bot: { label: "🤖 Bot Promotion (pricing not set)", kind: "unpriced" },
-  miniapp: { label: "🧩 Mini App Promotion (pricing not set)", kind: "unpriced" },
-  views: { label: "👁 Post Views (pricing not set)", kind: "unpriced" },
-  reactions: { label: "❤️ Post Reactions (pricing not set)", kind: "unpriced" }
+  channel: { label: "📢 Channel Promotion", kind: "priced", unit: 750 },
+  group: { label: "👥 Group Promotion", kind: "priced", unit: 750 },
+  bot: { label: "🤖 Bot Promotion", kind: "priced", unit: 2500 },
+  miniapp: { label: "🧩 Mini App Promotion", kind: "priced", unit: 3000 },
+  views: { label: "👁 Post Views (pricing not set)", kind: "unpriced", unit: null },
+  reactions: { label: "❤️ Post Reactions (pricing not set)", kind: "unpriced", unit: null }
 };
 
 const MENU = {
@@ -233,8 +233,8 @@ function validateDestination(type, raw) {
 
 function priceFor(type, quantity) {
   const info = CAMPAIGN_TYPES[type];
-  if (!info || info.kind !== "subscriber") return null;
-  return quantity * SUBSCRIBER_UNIT_PRICE;
+  if (!info || info.unit === null) return null;
+  return quantity * info.unit;
 }
 
 async function getDraft(env, id) {
@@ -305,11 +305,17 @@ async function startCampaign(env, chatId, user) {
   );
 }
 
-async function askDestination(env, chatId) {
+async function askDestination(env, chatId, campaignType) {
+  const examples = {
+    channel: "<code>t.me/yourchannel</code> or <code>@yourchannel</code>",
+    group: "<code>t.me/yourgroup</code> or <code>@yourgroup</code>",
+    bot: "<code>t.me/yourbot</code> or <code>@yourbot</code> (name must end in bot)",
+    miniapp: "<code>t.me/yourbot/yourapp</code>"
+  };
   return sendMessage(
     env,
     chatId,
-    "Step 2 of 5: send the link.\n\nChannel or group: <code>t.me/yourname</code> or <code>@yourname</code>",
+    "Step 2 of 5: send the link.\n\n" + (examples[campaignType] || ""),
     cancelKeyboard()
   );
 }
@@ -327,7 +333,7 @@ async function askQuantity(env, chatId) {
   return sendMessage(
     env,
     chatId,
-    `Step 4 of 5: choose the number of subscribers (minimum ${SUBSCRIBER_MIN_QTY}).`,
+    `Step 4 of 5: choose the number of people (minimum ${SUBSCRIBER_MIN_QTY}).`,
     {
       inline_keyboard: [
         QTY_PRESETS.slice(0, 3).map(n => ({ text: fmt(n), callback_data: "promo_qty_" + n })),
@@ -340,6 +346,7 @@ async function askQuantity(env, chatId) {
 }
 
 async function showSummary(env, chatId, user, d) {
+  const info = CAMPAIGN_TYPES[d.campaign_type];
   const total = priceFor(d.campaign_type, d.quantity);
   const balance = await getBalance(env, user.id);
   const available = Number(balance?.available || 0);
@@ -356,11 +363,11 @@ async function showSummary(env, chatId, user, d) {
     env,
     chatId,
     "🧾 <b>Order summary</b>\n\n" +
-    `Type: ${esc(CAMPAIGN_TYPES[d.campaign_type].label)}\n` +
+    `Type: ${esc(info.label)}\n` +
     `Destination: ${esc(d.destination)}\n` +
     `Description: ${esc(d.description)}\n` +
     `Quantity: ${fmt(d.quantity)}\n` +
-    `Price per subscriber: ${fmt(SUBSCRIBER_UNIT_PRICE)} DRAGON\n` +
+    `Price per person: ${fmt(info.unit)} DRAGON\n` +
     `Total required: <b>${fmt(total)} DRAGON</b>\n` +
     `Your available balance: ${fmt(available)} DRAGON\n\n` +
     (enough
@@ -386,6 +393,7 @@ async function createCampaign(env, chatId, user) {
     return sendMessage(env, chatId, "This campaign was already submitted.", promoKeyboard());
   }
 
+  const info = CAMPAIGN_TYPES[d.campaign_type];
   const total = priceFor(d.campaign_type, d.quantity);
   if (total === null) {
     return sendMessage(env, chatId, "❌ Pricing for this type is not set yet.", promoKeyboard());
@@ -422,7 +430,7 @@ async function createCampaign(env, chatId, user) {
     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_validation', CURRENT_TIMESTAMP)
   `).bind(
     id, d.campaign_type, d.destination, d.description,
-    d.quantity, SUBSCRIBER_UNIT_PRICE, total
+    d.quantity, info.unit, total
   ).run();
 
   return sendMessage(
@@ -450,7 +458,7 @@ async function listCampaigns(env, chatId, user, title) {
 
   const lines = list.map(c =>
     `<b>#${c.id}</b> · ${esc(c.destination)}\n` +
-    `${esc(CAMPAIGN_TYPES[c.campaign_type]?.label || c.campaign_type)} · ${fmt(c.quantity)} subscribers · ${fmt(c.total_cost)} DRAGON\n` +
+    `${esc(CAMPAIGN_TYPES[c.campaign_type]?.label || c.campaign_type)} · ${fmt(c.quantity)} people · ${fmt(c.total_cost)} DRAGON\n` +
     `Status: ${esc(String(c.status).replace(/_/g, " "))}`
   );
 
@@ -459,10 +467,13 @@ async function listCampaigns(env, chatId, user, title) {
 
 function pricingText() {
   return "💲 <b>Campaign pricing</b>\n\n" +
-    "Subscribers: 750,000 DRAGON per 1,000 (750 DRAGON each)\n" +
+    "Channel or group members: 750 DRAGON each (750,000 per 1,000)\n" +
+    "Bot start: 2,500 DRAGON each\n" +
+    "Mini App open: 3,000 DRAGON each\n" +
     `Minimum order: ${SUBSCRIBER_MIN_QTY}\n\n` +
-    "50 = 37,500 DRAGON\n100 = 75,000 DRAGON\n250 = 187,500 DRAGON\n500 = 375,000 DRAGON\n1,000 = 750,000 DRAGON\n5,000 = 3,750,000 DRAGON\n\n" +
-    "Bot, Mini App, post view and reaction pricing is not set yet.";
+    "Example: 50 channel members = 37,500 DRAGON\n" +
+    "Example: 100 channel members = 75,000 DRAGON\n\n" +
+    "Post view and reaction pricing is not set yet.";
 }
 
 async function handlePromoCallback(env, chatId, user, data) {
@@ -488,23 +499,23 @@ async function handlePromoCallback(env, chatId, user, data) {
       return sendMessage(env, chatId, "❌ Unknown campaign type.", promoKeyboard());
     }
 
-    if (info.kind !== "subscriber") {
+    if (info.kind === "unpriced") {
       return sendMessage(
         env,
         chatId,
-        "This type's pricing is not set yet. Choose Channel or Group Promotion for now.",
+        "This type's pricing is not set yet. Choose Channel, Group, Bot or Mini App for now.",
         cancelKeyboard()
       );
     }
 
     await saveDraft(env, user.id, { step: "destination", campaign_type: key });
-    return askDestination(env, chatId);
+    return askDestination(env, chatId, key);
   }
 
   if (data === "promo_qty_custom") {
     if (!draft) return showPromoteMenu(env, chatId, user);
     await saveDraft(env, user.id, { ...draft, step: "quantity_custom" });
-    return sendMessage(env, chatId, `Type the number of subscribers (minimum ${SUBSCRIBER_MIN_QTY}).`, cancelKeyboard());
+    return sendMessage(env, chatId, `Type the number of people (minimum ${SUBSCRIBER_MIN_QTY}).`, cancelKeyboard());
   }
 
   if (data.startsWith("promo_qty_")) {
@@ -546,13 +557,12 @@ async function handleDraftText(env, chatId, user, draft, text) {
   if (draft.step === "quantity_custom") {
     const cleaned = text.replace(/[,\s]/g, "");
     const n = Number(cleaned);
-    const min = CAMPAIGN_TYPES[draft.campaign_type].kind === "subscriber" ? SUBSCRIBER_MIN_QTY : 1;
 
-    if (!/^\d+$/.test(cleaned) || n < min || n > 1000000) {
+    if (!/^\d+$/.test(cleaned) || n < SUBSCRIBER_MIN_QTY || n > 1000000) {
       return sendMessage(
         env,
         chatId,
-        `❌ Enter a whole number from ${fmt(min)} to 1,000,000.`,
+        `❌ Enter a whole number from ${fmt(SUBSCRIBER_MIN_QTY)} to 1,000,000.`,
         cancelKeyboard()
       );
     }
