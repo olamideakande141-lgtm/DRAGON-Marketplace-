@@ -9,12 +9,13 @@ const AD_ZONE_ID = "12353542";
 const SUBSCRIBER_MIN_QTY = 50;
 const QTY_PRESETS = [50, 100, 250, 500, 1000];
 
-// unit = DRAGON the advertiser pays per person. null = not priced yet.
+// unit = DRAGON per person. Each verified user receives this same amount.
+// publishable = goes live in Earn. priced_only = shows price only. unpriced = not set.
 const CAMPAIGN_TYPES = {
-  channel: { label: "📢 Channel Promotion", kind: "priced", unit: 750 },
-  group: { label: "👥 Group Promotion", kind: "priced", unit: 750 },
-  bot: { label: "🤖 Bot Promotion", kind: "priced", unit: 2500 },
-  miniapp: { label: "🧩 Mini App Promotion", kind: "priced", unit: 3000 },
+  channel: { label: "📢 Channel Promotion", kind: "publishable", unit: 750 },
+  group: { label: "👥 Group Promotion", kind: "publishable", unit: 750 },
+  bot: { label: "🤖 Bot Promotion (coming soon)", kind: "priced_only", unit: 2500 },
+  miniapp: { label: "🧩 Mini App Promotion (coming soon)", kind: "priced_only", unit: 3000 },
   views: { label: "👁 Post Views (pricing not set)", kind: "unpriced", unit: null },
   reactions: { label: "❤️ Post Reactions (pricing not set)", kind: "unpriced", unit: null }
 };
@@ -194,7 +195,7 @@ async function showHome(env, chatId, userId) {
 
 async function getBalance(env, userId) {
   return env.DB.prepare(`
-    SELECT available, test_credits
+    SELECT available, test_credits, reserved
     FROM balances WHERE telegram_id = ?
   `).bind(String(userId)).first();
 }
@@ -229,6 +230,11 @@ function validateDestination(type, raw) {
   }
 
   return null;
+}
+
+function usernameFromDestination(destination) {
+  const m = String(destination || "").match(/t\.me\/([A-Za-z0-9_]+)/i);
+  return m ? m[1] : null;
 }
 
 function priceFor(type, quantity) {
@@ -281,9 +287,9 @@ async function showPromoteMenu(env, chatId, user) {
     "📢 <b>Promote with DRAGON</b>\n\n" +
     "Promote your Telegram community, bot, Mini App or content and reach real users through DRAGON Marketplace.\n\n" +
     `Available balance: <b>${fmt(balance?.available)} DRAGON</b>\n` +
+    `Reserved for campaigns: ${fmt(balance?.reserved)} DRAGON\n` +
     `Active campaigns: ${fmt(stats?.active)}\n` +
-    `Total campaigns: ${fmt(stats?.total)}\n` +
-    `DRAGON in active campaigns: ${fmt(stats?.committed)}`,
+    `Total campaigns: ${fmt(stats?.total)}`,
     promoKeyboard()
   );
 }
@@ -309,7 +315,7 @@ async function askDestination(env, chatId, campaignType) {
   const examples = {
     channel: "<code>t.me/yourchannel</code> or <code>@yourchannel</code>",
     group: "<code>t.me/yourgroup</code> or <code>@yourgroup</code>",
-    bot: "<code>t.me/yourbot</code> or <code>@yourbot</code> (name must end in bot)",
+    bot: "<code>t.me/yourbot</code> or <code>@yourbot</code>",
     miniapp: "<code>t.me/yourbot/yourapp</code>"
   };
   return sendMessage(
@@ -354,7 +360,7 @@ async function showSummary(env, chatId, user, d) {
 
   const keyboard = enough
     ? { inline_keyboard: [
-        [{ text: "✅ Confirm Campaign", callback_data: "promo_confirm" }],
+        [{ text: "✅ Confirm and Publish", callback_data: "promo_confirm" }],
         [{ text: "✖️ Cancel Campaign", callback_data: "promo_cancel" }]
       ] }
     : { inline_keyboard: [[{ text: "✖️ Cancel Campaign", callback_data: "promo_cancel" }]] };
@@ -368,10 +374,10 @@ async function showSummary(env, chatId, user, d) {
     `Description: ${esc(d.description)}\n` +
     `Quantity: ${fmt(d.quantity)}\n` +
     `Price per person: ${fmt(info.unit)} DRAGON\n` +
-    `Total required: <b>${fmt(total)} DRAGON</b>\n` +
+    `Total: <b>${fmt(total)} DRAGON</b>\n` +
     `Your available balance: ${fmt(available)} DRAGON\n\n` +
     (enough
-      ? "Confirm to create this campaign. Reserving DRAGON and automatic publishing are not connected yet, so nothing is deducted at this stage."
+      ? "Confirm to reserve this amount from your balance. The campaign goes live immediately, and unused DRAGON is returned if you cancel."
       : "⚠️ Insufficient DRAGON balance for this order."),
     keyboard
   );
@@ -394,13 +400,40 @@ async function createCampaign(env, chatId, user) {
   }
 
   const info = CAMPAIGN_TYPES[d.campaign_type];
-  const total = priceFor(d.campaign_type, d.quantity);
-  if (total === null) {
-    return sendMessage(env, chatId, "❌ Pricing for this type is not set yet.", promoKeyboard());
+  if (!info || info.kind !== "publishable") {
+    return sendMessage(env, chatId, "❌ This campaign type cannot be published yet.", promoKeyboard());
   }
 
-  const balance = await getBalance(env, id);
-  if (Number(balance?.available || 0) < total) {
+  const total = d.quantity * info.unit;
+  const username = usernameFromDestination(d.destination);
+
+  if (!username) {
+    return sendMessage(env, chatId, "❌ Invalid destination. Start the campaign again.", promoKeyboard());
+  }
+
+  const dup = await env.DB.prepare(`
+    SELECT id FROM campaigns
+    WHERE advertiser_id = ? AND destination = ? AND status = 'active'
+    LIMIT 1
+  `).bind(id, d.destination).first();
+
+  if (dup) {
+    return sendMessage(
+      env,
+      chatId,
+      `❌ You already have an active campaign for this destination (#${dup.id}).`,
+      promoKeyboard()
+    );
+  }
+
+  // Move the total from available to reserved in one guarded step
+  const move = await env.DB.prepare(`
+    UPDATE balances SET available = available - ?, reserved = reserved + ?
+    WHERE telegram_id = ? AND available >= ?
+  `).bind(total, total, id, total).run();
+
+  if (!move.meta || move.meta.changes !== 1) {
+    const balance = await getBalance(env, id);
     return sendMessage(
       env,
       chatId,
@@ -409,41 +442,144 @@ async function createCampaign(env, chatId, user) {
     );
   }
 
-  const dup = await env.DB.prepare(`
-    SELECT id FROM campaigns
-    WHERE advertiser_id = ? AND destination = ? AND status IN ('pending_validation', 'active')
-    LIMIT 1
-  `).bind(id, d.destination).first();
+  let campaignId = null;
 
-  if (dup) {
+  try {
+    const result = await env.DB.prepare(`
+      INSERT INTO campaigns
+        (advertiser_id, campaign_type, destination, description, quantity, unit_price, total_cost, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP)
+    `).bind(id, d.campaign_type, d.destination, d.description, d.quantity, info.unit, total).run();
+
+    campaignId = result.meta.last_row_id;
+
+    await env.DB.batch([
+      env.DB.prepare(`
+        INSERT INTO campaign_reserves
+          (campaign_id, advertiser_id, reserved, spent, status, created_at)
+        VALUES (?, ?, ?, 0, 'active', CURRENT_TIMESTAMP)
+      `).bind(campaignId, id, total),
+
+      env.DB.prepare(`
+        INSERT INTO tasks
+          (title, chat_username, reward, status, kind, campaign_id, created_at)
+        VALUES (?, ?, ?, 'active', 'join', ?, CURRENT_TIMESTAMP)
+      `).bind("Join @" + username, username, info.unit, campaignId),
+
+      env.DB.prepare(`
+        INSERT INTO ledger (telegram_id, amount, description, created_at)
+        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+      `).bind(id, -total, "Campaign reserved #" + campaignId)
+    ]);
+  } catch (err) {
+    console.log("CAMPAIGN CREATE FAILED", String(err && err.stack ? err.stack : err));
+
+    // Put the money back and remove any partial campaign
+    const undo = [
+      env.DB.prepare(`
+        UPDATE balances SET available = available + ?, reserved = reserved - ?
+        WHERE telegram_id = ?
+      `).bind(total, total, id)
+    ];
+
+    if (campaignId) {
+      undo.push(
+        env.DB.prepare(`DELETE FROM campaign_reserves WHERE campaign_id = ?`).bind(campaignId),
+        env.DB.prepare(`DELETE FROM tasks WHERE campaign_id = ?`).bind(campaignId),
+        env.DB.prepare(`DELETE FROM campaigns WHERE id = ?`).bind(campaignId)
+      );
+    }
+
+    await env.DB.batch(undo);
+
     return sendMessage(
       env,
       chatId,
-      `❌ You already have an open campaign for this destination (#${dup.id}).`,
+      "❌ The campaign could not be created. Your DRAGON was returned. Please try again.",
       promoKeyboard()
     );
   }
 
-  const result = await env.DB.prepare(`
-    INSERT INTO campaigns
-      (advertiser_id, campaign_type, destination, description, quantity, unit_price, total_cost, status, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_validation', CURRENT_TIMESTAMP)
-  `).bind(
-    id, d.campaign_type, d.destination, d.description,
-    d.quantity, info.unit, total
-  ).run();
-
   return sendMessage(
     env,
     chatId,
-    `✅ <b>Campaign #${result.meta?.last_row_id} created</b>\n\n` +
-    `Status: Pending validation\nTotal: ${fmt(total)} DRAGON\n\n` +
-    "DRAGON reservation and automatic publishing are the next build steps, so nothing has been deducted yet.",
+    `✅ <b>Campaign #${campaignId} is live</b>\n\n` +
+    `Reserved: ${fmt(total)} DRAGON\n` +
+    `Each verified person earns ${fmt(info.unit)} DRAGON from this reserve.\n\n` +
+    "Unused DRAGON is returned if you cancel the campaign.",
     promoKeyboard()
   );
 }
 
-async function listCampaigns(env, chatId, user, title) {
+async function cancelCampaign(env, chatId, user, campaignId) {
+  const id = String(user.id);
+
+  const campaign = await env.DB.prepare(`
+    SELECT id, status FROM campaigns WHERE id = ? AND advertiser_id = ?
+  `).bind(Number(campaignId), id).first();
+
+  if (!campaign) {
+    return sendMessage(env, chatId, "❌ Campaign not found.", promoKeyboard());
+  }
+
+  if (campaign.status !== "active") {
+    return sendMessage(env, chatId, "This campaign cannot be cancelled.", promoKeyboard());
+  }
+
+  const reserve = await env.DB.prepare(`
+    SELECT reserved, spent FROM campaign_reserves
+    WHERE campaign_id = ? AND status = 'active'
+  `).bind(campaign.id).first();
+
+  if (!reserve) {
+    return sendMessage(env, chatId, "❌ This campaign has no active reserve.", promoKeyboard());
+  }
+
+  const refund = reserve.reserved - reserve.spent;
+
+  // Lock the reserve first, so a task completing at the same moment cannot spend the refund
+  const lock = await env.DB.prepare(`
+    UPDATE campaign_reserves SET status = 'cancelled'
+    WHERE campaign_id = ? AND status = 'active' AND spent = ?
+  `).bind(campaign.id, reserve.spent).run();
+
+  if (!lock.meta || lock.meta.changes !== 1) {
+    return sendMessage(env, chatId, "The campaign changed while cancelling. Please try again.", promoKeyboard());
+  }
+
+  const steps = [
+    env.DB.prepare(`
+      UPDATE balances SET reserved = reserved - ?, available = available + ?
+      WHERE telegram_id = ?
+    `).bind(refund, refund, id),
+
+    env.DB.prepare(`UPDATE campaigns SET status = 'cancelled' WHERE id = ?`).bind(campaign.id),
+
+    env.DB.prepare(`UPDATE tasks SET status = 'paused' WHERE campaign_id = ?`).bind(campaign.id)
+  ];
+
+  if (refund > 0) {
+    steps.push(
+      env.DB.prepare(`
+        INSERT INTO ledger (telegram_id, amount, description, created_at)
+        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+      `).bind(id, refund, "Campaign refund #" + campaign.id)
+    );
+  }
+
+  await env.DB.batch(steps);
+
+  return sendMessage(
+    env,
+    chatId,
+    `✅ <b>Campaign #${campaign.id} cancelled</b>\n\n` +
+    `Returned to your available balance: ${fmt(refund)} DRAGON\n` +
+    "New task claims have stopped.",
+    promoKeyboard()
+  );
+}
+
+async function listCampaigns(env, chatId, user, title, withCancel = false) {
   const rows = await env.DB.prepare(`
     SELECT id, campaign_type, destination, quantity, total_cost, status
     FROM campaigns WHERE advertiser_id = ?
@@ -462,14 +598,25 @@ async function listCampaigns(env, chatId, user, title) {
     `Status: ${esc(String(c.status).replace(/_/g, " "))}`
   );
 
-  return sendMessage(env, chatId, `${title}\n\n` + lines.join("\n\n"), promoKeyboard());
+  const cancelRows = withCancel
+    ? list
+        .filter(c => c.status === "active")
+        .map(c => [{ text: `✖️ Cancel campaign #${c.id}`, callback_data: `promo_camp_cancel_${c.id}` }])
+    : [];
+
+  return sendMessage(
+    env,
+    chatId,
+    `${title}\n\n` + lines.join("\n\n"),
+    { inline_keyboard: [...cancelRows, ...promoKeyboard().inline_keyboard] }
+  );
 }
 
 function pricingText() {
   return "💲 <b>Campaign pricing</b>\n\n" +
-    "Channel or group members: 750 DRAGON each (750,000 per 1,000)\n" +
-    "Bot start: 2,500 DRAGON each\n" +
-    "Mini App open: 3,000 DRAGON each\n" +
+    "Channel or group members: 750 DRAGON each\n" +
+    "Bot start: 2,500 DRAGON each (coming soon)\n" +
+    "Mini App open: 3,000 DRAGON each (coming soon)\n" +
     `Minimum order: ${SUBSCRIBER_MIN_QTY}\n\n` +
     "Example: 50 channel members = 37,500 DRAGON\n" +
     "Example: 100 channel members = 75,000 DRAGON\n\n" +
@@ -477,11 +624,15 @@ function pricingText() {
 }
 
 async function handlePromoCallback(env, chatId, user, data) {
+  if (data.startsWith("promo_camp_cancel_")) {
+    return cancelCampaign(env, chatId, user, data.replace("promo_camp_cancel_", ""));
+  }
+
   if (data === "promo_menu") return showPromoteMenu(env, chatId, user);
   if (data === "promo_new") return startCampaign(env, chatId, user);
   if (data === "promo_pricing") return sendMessage(env, chatId, pricingText(), promoKeyboard());
-  if (data === "promo_mine") return listCampaigns(env, chatId, user, "📋 <b>My Campaigns</b>");
-  if (data === "promo_history") return listCampaigns(env, chatId, user, "🧾 <b>Promotion History</b>");
+  if (data === "promo_mine") return listCampaigns(env, chatId, user, "📋 <b>My Campaigns</b>", true);
+  if (data === "promo_history") return listCampaigns(env, chatId, user, "🧾 <b>Promotion History</b>", false);
   if (data === "promo_confirm") return createCampaign(env, chatId, user);
 
   if (data === "promo_cancel") {
@@ -503,7 +654,16 @@ async function handlePromoCallback(env, chatId, user, data) {
       return sendMessage(
         env,
         chatId,
-        "This type's pricing is not set yet. Choose Channel, Group, Bot or Mini App for now.",
+        "This type's pricing is not set yet. Choose Channel or Group Promotion for now.",
+        cancelKeyboard()
+      );
+    }
+
+    if (info.kind === "priced_only") {
+      return sendMessage(
+        env,
+        chatId,
+        "Bot and Mini App campaigns cannot be published yet, because their completions cannot be verified. Choose Channel or Group Promotion for now.",
         cancelKeyboard()
       );
     }
@@ -596,7 +756,7 @@ async function handleAction(env, chatId, user, action) {
     return sendMessage(
       env,
       chatId,
-      `💰 <b>Your DRAGON Balance</b>\n\nAvailable: <b>${fmt(balance?.available)} DRAGON</b>\nTest credits: ${fmt(balance?.test_credits)} DRAGON`
+      `💰 <b>Your DRAGON Balance</b>\n\nAvailable: <b>${fmt(balance?.available)} DRAGON</b>\nReserved for campaigns: ${fmt(balance?.reserved)} DRAGON\nTest credits: ${fmt(balance?.test_credits)} DRAGON`
     );
   }
 
@@ -797,7 +957,7 @@ async function handleMessage(env, message) {
   return showHome(env, chatId, user.id);
 }
 
-// ---------- REWARD SETTLEMENT ----------
+// ---------- REWARD SETTLEMENT (ads) ----------
 // A reward is paid only when BOTH happen, in either order:
 //   1. the user's page confirms the ad finished (client_completed)
 //   2. Monetag sends a valued postback for the same session (postback_seen)
@@ -894,7 +1054,6 @@ async function handleMonetagPostback(request, env) {
   }
 
   if (session.status === "pending_verification") {
-    // Postback came first: wait for the page to confirm the ad finished
     await env.DB.prepare(`
       UPDATE ad_events SET status = 'postback_seen'
       WHERE session_id = ? AND status = 'pending_verification'
@@ -904,7 +1063,6 @@ async function handleMonetagPostback(request, env) {
   }
 
   if (session.status === "client_completed") {
-    // Page confirmed first: this postback completes the pair
     const credited = await settleAd(env, ymid, session.telegram_id);
     await setCallbackStatus(env, eventKey, credited ? "credited" : "duplicate_ignored");
     console.log("MONETAG REWARD SETTLED", ymid, credited);
@@ -1020,7 +1178,6 @@ async function handleApi(request, env) {
     });
   }
 
-  // Step 1 of an ad: record a pending session BEFORE the ad opens
   if (url.pathname === "/api/ad/start" && request.method === "POST") {
     let body;
     try {
@@ -1048,7 +1205,6 @@ async function handleApi(request, env) {
     return Response.json({ ok: true });
   }
 
-  // Step 2 of an ad: the page reports the ad finished. This does NOT pay by itself.
   if (url.pathname === "/api/ad/complete" && request.method === "POST") {
     let body;
     try {
