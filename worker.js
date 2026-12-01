@@ -1,5 +1,6 @@
 import { handleAdminMessage, handleAdminApi } from "./admin.js";
 import { showEarnMenu, showCategory, checkTask, recordReaction } from "./tasks.js";
+import { runMembershipSweep } from "./membership.js";
 
 const CHANNEL = "@DRAGONMarketplace";
 const SUPPORT = "https://t.me/dragon_supports_bot";
@@ -167,6 +168,21 @@ async function registerUser(env, user, referrer = null) {
       `).bind(String(referrer), id).run();
     }
   }
+}
+
+// Returns the time earning is paused until, or null if the user can earn
+async function earnBlockedUntil(env, userId) {
+  const row = await env.DB.prepare(`
+    SELECT earn_block_until FROM users WHERE telegram_id = ?
+  `).bind(String(userId)).first();
+
+  const until = Number(row?.earn_block_until || 0);
+  return until > Math.floor(Date.now() / 1000) ? until : null;
+}
+
+function earnBlockText(until) {
+  const date = new Date(until * 1000).toUTCString();
+  return `🚫 Earning is paused for you until ${date}, because you left a channel before the protection period ended.`;
 }
 
 async function showJoinMessage(env, chatId) {
@@ -474,7 +490,6 @@ async function createCampaign(env, chatId, user) {
   } catch (err) {
     console.log("CAMPAIGN CREATE FAILED", String(err && err.stack ? err.stack : err));
 
-    // Put the money back and remove any partial campaign
     const undo = [
       env.DB.prepare(`
         UPDATE balances SET available = available + ?, reserved = reserved - ?
@@ -537,7 +552,6 @@ async function cancelCampaign(env, chatId, user, campaignId) {
 
   const refund = reserve.reserved - reserve.spent;
 
-  // Lock the reserve first, so a task completing at the same moment cannot spend the refund
   const lock = await env.DB.prepare(`
     UPDATE campaign_reserves SET status = 'cancelled'
     WHERE campaign_id = ? AND status = 'active' AND spent = ?
@@ -807,6 +821,8 @@ async function handleAction(env, chatId, user, action) {
   }
 
   if (action === "earn") {
+    const blockedUntil = await earnBlockedUntil(env, user.id);
+    if (blockedUntil) return sendMessage(env, chatId, earnBlockText(blockedUntil));
     return showEarnMenu(env, chatId, user);
   }
 
@@ -894,6 +910,11 @@ async function handleCallback(env, callback) {
   }
 
   await registerUser(env, user);
+
+  if (data.startsWith("earn_cat_") || data === "earn_back" || data.startsWith("task_check_")) {
+    const blockedUntil = await earnBlockedUntil(env, user.id);
+    if (blockedUntil) return sendMessage(env, chatId, earnBlockText(blockedUntil));
+  }
 
   if (data.startsWith("earn_cat_")) {
     return showCategory(env, chatId, user, data.replace("earn_cat_", ""));
@@ -1033,7 +1054,6 @@ async function handleMonetagPostback(request, env) {
   const zoneOk = String(p.zone_id || "") === AD_ZONE_ID;
   const rewardable = p.reward_event_type === "valued" && zoneOk;
 
-  // Every callback is stored once, so duplicates and tests stay visible in D1
   const eventKey = [ymid, p.event_type || "", p.reward_event_type || "", telegramId].join(":");
 
   await env.DB.prepare(`
@@ -1055,7 +1075,6 @@ async function handleMonetagPostback(request, env) {
     SELECT session_id, telegram_id, status FROM ad_events WHERE session_id = ?
   `).bind(ymid).first();
 
-  // If Telegram sent an ID, it must match the session owner. The ymid is a random UUID we issued.
   if (!session || (telegramId && String(session.telegram_id) !== telegramId)) {
     await setCallbackStatus(env, eventKey, "no_matching_session");
     return new Response("OK");
@@ -1143,7 +1162,6 @@ async function verifyWebApp(initData, botToken) {
   }
 }
 
-// Identifies the user from either Telegram's login data or the signed bot link
 async function identifyUser(request, env) {
   const initData = request.headers.get("X-Telegram-Init-Data");
   if (initData) {
@@ -1321,5 +1339,10 @@ export default {
     }
 
     return new Response("DRAGON Marketplace is running.");
+  },
+
+  // Runs every hour (see wrangler.toml)
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runMembershipSweep(env));
   }
 };
