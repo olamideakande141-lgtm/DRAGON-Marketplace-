@@ -1,4 +1,5 @@
 import { handleAdminMessage, handleAdminApi } from "./admin.js";
+import { showTasks, checkTask, recordReaction } from "./tasks.js";
 
 const CHANNEL = "@DRAGONMarketplace";
 const SUPPORT = "https://t.me/dragon_supports_bot";
@@ -636,11 +637,7 @@ async function handleAction(env, chatId, user, action) {
   }
 
   if (action === "earn") {
-    return sendMessage(
-      env,
-      chatId,
-      "⚡ <b>Earn DRAGON</b>\n\nJoin channel: 750 DRAGON\nJoin group: 750 DRAGON\nView post: 100 DRAGON\nReaction: 150 DRAGON\nStart promoted bot: 2,000 DRAGON\nMini App task: 2,000 DRAGON\n\nMembership tasks have a 14-day protection period.\n\nTap 🎬 Watch Ads in the menu to open the ad Mini App."
-    );
+    return showTasks(env, chatId, user);
   }
 
   if (action === "refer") {
@@ -727,6 +724,10 @@ async function handleCallback(env, callback) {
   }
 
   await registerUser(env, user);
+
+  if (data.startsWith("task_check_")) {
+    return checkTask(env, chatId, user, data.replace("task_check_", ""));
+  }
 
   if (data.startsWith("promo_")) {
     return handlePromoCallback(env, chatId, user, data);
@@ -1125,6 +1126,7 @@ export default {
       try {
         if (update.message) await handleMessage(env, update.message);
         if (update.callback_query) await handleCallback(env, update.callback_query);
+        if (update.message_reaction) await recordReaction(env, update.message_reaction);
       } catch (error) {
         console.log("UPDATE ERROR", String(error && error.stack ? error.stack : error));
       }
