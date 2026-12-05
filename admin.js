@@ -1,7 +1,7 @@
 const OWNER_ID = "8323896060";
 
 // Maximum DRAGON the owner can credit or debit in one action. Change this number to raise the limit.
-const MAX_ADJUST = 10000000;
+const MAX_ADJUST = 10000000000000;
 
 const bad = message => Response.json({ error: message }, { status: 400 });
 
