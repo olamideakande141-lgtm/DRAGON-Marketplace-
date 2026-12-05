@@ -1,11 +1,11 @@
 import { handleAdminMessage, handleAdminApi } from "./admin.js";
 import { showEarnMenu, showCategory, checkTask, recordReaction } from "./tasks.js";
 import { runMembershipSweep } from "./membership.js";
+import { startViews, nextView, reportView } from "./viewflow.js";
 
 const CHANNEL = "@DRAGONMarketplace";
 const SUPPORT = "https://t.me/dragon_supports_bot";
 const AD_REWARD = 100;
-const AD_ZONE_ID = "12353542";
 
 const SUBSCRIBER_MIN_QTY = 50;
 const QTY_PRESETS = [50, 100, 250, 500, 1000];
@@ -17,7 +17,7 @@ const CAMPAIGN_TYPES = {
   group: { label: "👥 Group Promotion", kind: "publishable", unit: 750 },
   bot: { label: "🤖 Bot Promotion (coming soon)", kind: "priced_only", unit: 2500 },
   miniapp: { label: "🧩 Mini App Promotion (coming soon)", kind: "priced_only", unit: 3000 },
-  views: { label: "👁 Post Views (pricing not set)", kind: "unpriced", unit: null },
+  views: { label: "👁 Post Views", kind: "publishable", unit: 150 },
   reactions: { label: "❤️ Post Reactions (pricing not set)", kind: "unpriced", unit: null }
 };
 
@@ -170,6 +170,29 @@ async function registerUser(env, user, referrer = null) {
   }
 }
 
+// Pay referrer 2500 DRAGON for every qualified referral not yet paid.
+// A referral becomes 'qualified' when the referred user completes their first verified task (join / view / reaction).
+// This runs when the referrer opens Refer Friends, so payout is guaranteed even if qualification happened in tasks.js / viewflow.js
+async function payQualifiedReferrals(env, referrerId) {
+  const rows = await env.DB.prepare(`
+    SELECT referred_id FROM referrals
+    WHERE referrer_id = ? AND reward_status = 'qualified'
+  `).bind(String(referrerId)).all();
+  for (const r of (rows.results || [])) {
+    const lock = await env.DB.prepare(`
+      UPDATE referrals SET reward_status = 'paid'
+      WHERE referrer_id = ? AND referred_id = ? AND reward_status = 'qualified'
+    `).bind(String(referrerId), r.referred_id).run();
+    if (!lock.meta || lock.meta.changes !== 1) continue;
+    await env.DB.batch([
+      env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(String(referrerId)),
+      env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(2500, String(referrerId)),
+      env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(String(referrerId), 2500, "Referral reward: " + r.referred_id),
+    ]);
+    // 1% advertiser commission is handled at campaign creation time in tasks.js / promote flow - see audit log for paid campaigns
+  }
+}
+
 // Returns the time earning is paused until, or null if the user can earn
 async function earnBlockedUntil(env, userId) {
   const row = await env.DB.prepare(`
@@ -277,6 +300,16 @@ async function botIsAdminIn(env, destination) {
   return r.result.status === "administrator" || r.result.status === "creator";
 }
 
+// For Views: bot must be able to copy the post. Check bot can read the channel (admin or member). Private c/ links need bot in channel.
+async function botCanCopyPost(env, destination) {
+  const m = String(destination || "").match(/t\.me\/(c\/\d+|[A-Za-z][A-Za-z0-9_]{4,})\/(\d+)/i);
+  if (!m) return false;
+  const chatId = m[1].startsWith("c/") ? "-100" + m[1].slice(2) : "@" + m[1];
+  const r = await telegram(env, "getChatMember", { chat_id: chatId, user_id: botIdFromToken(env) });
+  if (!r.ok) return false;
+  return ["member", "administrator", "creator"].includes(r.result.status);
+}
+
 async function getDraft(env, id) {
   return env.DB.prepare(`
     SELECT * FROM promo_drafts WHERE telegram_id = ?
@@ -346,6 +379,19 @@ async function startCampaign(env, chatId, user) {
 }
 
 async function askDestination(env, chatId, campaignType) {
+  if (campaignType === "views") {
+    return sendMessage(
+      env,
+      chatId,
+      "Step 2 of 5: send the post link for Views.\n\n" +
+      "<b>First, add the bot to your channel:</b>\n" +
+      "1. Open your channel, tap name, then <b>Administrators</b>, add <b>@dragon_promotion_bot</b>.\n" +
+      "2. Or make sure the bot is a member if the channel is public.\n\n" +
+      "Without this, the bot cannot forward your post to viewers.\n\n" +
+      "Then send the post link, for example <code>t.me/yourchannel/123</code>.",
+      cancelKeyboard()
+    );
+  }
   const place = campaignType === "channel" ? "channel" : "group";
   const example = place === "channel" ? "yourchannel" : "yourgroup";
 
@@ -373,11 +419,12 @@ async function askDescription(env, chatId) {
   );
 }
 
-async function askQuantity(env, chatId) {
+async function askQuantity(env, chatId, campaignType) {
+  const label = campaignType === "views" ? "number of views" : "number of people";
   return sendMessage(
     env,
     chatId,
-    `Step 4 of 5: choose the number of people (minimum ${SUBSCRIBER_MIN_QTY}).`,
+    `Step 4 of 5: choose the ${label} (minimum ${SUBSCRIBER_MIN_QTY}).`,
     {
       inline_keyboard: [
         QTY_PRESETS.slice(0, 3).map(n => ({ text: fmt(n), callback_data: "promo_qty_" + n })),
@@ -403,6 +450,8 @@ async function showSummary(env, chatId, user, d) {
       ] }
     : { inline_keyboard: [[{ text: "✖️ Cancel Campaign", callback_data: "promo_cancel" }]] };
 
+  const perLabel = d.campaign_type === "views" ? "Price per view" : "Price per person";
+
   return sendMessage(
     env,
     chatId,
@@ -411,7 +460,7 @@ async function showSummary(env, chatId, user, d) {
     `Destination: ${esc(d.destination)}\n` +
     `Description: ${esc(d.description)}\n` +
     `Quantity: ${fmt(d.quantity)}\n` +
-    `Price per person: ${fmt(info.unit)} DRAGON\n` +
+    `${perLabel}: ${fmt(info.unit)} DRAGON\n` +
     `Total: <b>${fmt(total)} DRAGON</b>\n` +
     `Your available balance: ${fmt(available)} DRAGON\n\n` +
     (enough
@@ -491,6 +540,11 @@ async function createCampaign(env, chatId, user) {
 
     campaignId = result.meta.last_row_id;
 
+    const isView = d.campaign_type === "views";
+    const postId = isView ? String(d.destination.match(/\/(\d+)$/)?.[1] || "") : null;
+    const taskTitle = isView ? "View @" + username + " post " + postId : "Join @" + username;
+    const taskKind = isView ? "view" : "join";
+
     await env.DB.batch([
       env.DB.prepare(`
         INSERT INTO campaign_reserves
@@ -500,9 +554,9 @@ async function createCampaign(env, chatId, user) {
 
       env.DB.prepare(`
         INSERT INTO tasks
-          (title, chat_username, reward, status, kind, campaign_id, created_at)
-        VALUES (?, ?, ?, 'active', 'join', ?, CURRENT_TIMESTAMP)
-      `).bind("Join @" + username, username, info.unit, campaignId),
+          (title, chat_username, reward, status, kind, campaign_id, post_id, created_at)
+        VALUES (?, ?, ?, 'active', ?, ?, ?, CURRENT_TIMESTAMP)
+      `).bind(taskTitle, username, info.unit, taskKind, campaignId, postId),
 
       env.DB.prepare(`
         INSERT INTO ledger (telegram_id, amount, description, created_at)
@@ -537,12 +591,14 @@ async function createCampaign(env, chatId, user) {
     );
   }
 
+  const perLabel = d.campaign_type === "views" ? "Each verified view earns" : "Each verified person earns";
+
   return sendMessage(
     env,
     chatId,
     `✅ <b>Campaign #${campaignId} is live</b>\n\n` +
     `Reserved: ${fmt(total)} DRAGON\n` +
-    `Each verified person earns ${fmt(info.unit)} DRAGON from this reserve.\n\n` +
+    `${perLabel} ${fmt(info.unit)} DRAGON from this reserve.\n\n` +
     "Unused DRAGON is returned if you cancel the campaign.",
     promoKeyboard()
   );
@@ -636,11 +692,12 @@ async function listCampaigns(env, chatId, user, title, withCancel = false) {
     const joined = unit ? Math.floor(Number(c.spent) / unit) : 0;
     const remaining = Math.max(0, Number(c.quantity) - joined);
     const budgetLeft = Math.max(0, Number(c.reserved) - Number(c.spent));
+    const doneLabel = c.campaign_type === "views" ? "Views" : "Joined";
 
     return (
       `<b>#${c.id}</b> · ${esc(c.destination)}\n` +
       `${esc(CAMPAIGN_TYPES[c.campaign_type]?.label || c.campaign_type)}\n` +
-      `Joined: <b>${fmt(joined)}</b> of ${fmt(c.quantity)} · ${fmt(remaining)} left\n` +
+      `${doneLabel}: <b>${fmt(joined)}</b> of ${fmt(c.quantity)} · ${fmt(remaining)} left\n` +
       `Budget left: ${fmt(budgetLeft)} DRAGON of ${fmt(c.total_cost)}\n` +
       `Status: ${esc(String(c.status).replace(/_/g, " "))}`
     );
@@ -663,12 +720,14 @@ async function listCampaigns(env, chatId, user, title, withCancel = false) {
 function pricingText() {
   return "💲 <b>Campaign pricing</b>\n\n" +
     "Channel or group members: 750 DRAGON each\n" +
+    "Post Views: 150 DRAGON each\n" +
     "Bot start: 2,500 DRAGON each (coming soon)\n" +
     "Mini App open: 3,000 DRAGON each (coming soon)\n" +
     `Minimum order: ${SUBSCRIBER_MIN_QTY}\n\n` +
     "Example: 50 channel members = 37,500 DRAGON\n" +
-    "Example: 100 channel members = 75,000 DRAGON\n\n" +
-    "Post view and reaction pricing is not set yet.";
+    "Example: 100 channel members = 75,000 DRAGON\n" +
+    "Example: 100 post views = 15,000 DRAGON\n\n" +
+    "Post reaction pricing is not set yet.";
 }
 
 async function handlePromoCallback(env, chatId, user, data) {
@@ -702,7 +761,7 @@ async function handlePromoCallback(env, chatId, user, data) {
       return sendMessage(
         env,
         chatId,
-        "This type's pricing is not set yet. Choose Channel or Group Promotion for now.",
+        "This type's pricing is not set yet. Choose Channel, Group or Post Views for now.",
         cancelKeyboard()
       );
     }
@@ -711,7 +770,7 @@ async function handlePromoCallback(env, chatId, user, data) {
       return sendMessage(
         env,
         chatId,
-        "Bot and Mini App campaigns cannot be published yet, because their completions cannot be verified. Choose Channel or Group Promotion for now.",
+        "Bot and Mini App campaigns cannot be published yet, because their completions cannot be verified. Choose Channel, Group or Post Views for now.",
         cancelKeyboard()
       );
     }
@@ -723,7 +782,7 @@ async function handlePromoCallback(env, chatId, user, data) {
   if (data === "promo_qty_custom") {
     if (!draft) return showPromoteMenu(env, chatId, user);
     await saveDraft(env, user.id, { ...draft, step: "quantity_custom" });
-    return sendMessage(env, chatId, `Type the number of people (minimum ${SUBSCRIBER_MIN_QTY}).`, cancelKeyboard());
+    return sendMessage(env, chatId, `Type the number (minimum ${SUBSCRIBER_MIN_QTY}).`, cancelKeyboard());
   }
 
   if (data.startsWith("promo_qty_")) {
@@ -751,16 +810,28 @@ async function handleDraftText(env, chatId, user, draft, text) {
       );
     }
 
-    const isAdmin = await botIsAdminIn(env, normalized);
-    if (!isAdmin) {
-      const place = draft.campaign_type === "channel" ? "channel" : "group";
-      return sendMessage(
-        env,
-        chatId,
-        `❌ The bot is not an admin of that ${place} yet.\n\n` +
-        `Add <b>@dragon_promotion_bot</b> as an administrator with <b>View members</b> turned on, then send the link again.`,
-        cancelKeyboard()
-      );
+    if (draft.campaign_type === "views") {
+      const canCopy = await botCanCopyPost(env, normalized);
+      if (!canCopy) {
+        return sendMessage(
+          env,
+          chatId,
+          `❌ The bot cannot read that post yet.\n\nAdd <b>@dragon_promotion_bot</b> to the channel (admin or member), then send the post link again.`,
+          cancelKeyboard()
+        );
+      }
+    } else {
+      const isAdmin = await botIsAdminIn(env, normalized);
+      if (!isAdmin) {
+        const place = draft.campaign_type === "channel" ? "channel" : "group";
+        return sendMessage(
+          env,
+          chatId,
+          `❌ The bot is not an admin of that ${place} yet.\n\n` +
+          `Add <b>@dragon_promotion_bot</b> as an administrator with <b>View members</b> turned on, then send the link again.`,
+          cancelKeyboard()
+        );
+      }
     }
 
     await saveDraft(env, user.id, { ...draft, step: "description", destination: normalized });
@@ -772,7 +843,7 @@ async function handleDraftText(env, chatId, user, draft, text) {
       return sendMessage(env, chatId, "❌ Description must be 5 to 300 characters.", cancelKeyboard());
     }
     await saveDraft(env, user.id, { ...draft, step: "quantity", description: text });
-    return askQuantity(env, chatId);
+    return askQuantity(env, chatId, draft.campaign_type);
   }
 
   if (draft.step === "quantity_custom") {
@@ -874,10 +945,15 @@ async function handleAction(env, chatId, user, action) {
   }
 
   if (action === "refer") {
+    await payQualifiedReferrals(env, user.id);
     const link = `https://t.me/${env.BOT_USERNAME}?start=${user.id}`;
 
     const invited = await env.DB.prepare(`
       SELECT COUNT(*) AS total FROM referrals WHERE referrer_id = ?
+    `).bind(String(user.id)).first();
+
+    const qualified = await env.DB.prepare(`
+      SELECT COUNT(*) AS total FROM referrals WHERE referrer_id = ? AND reward_status IN ('qualified','paid')
     `).bind(String(user.id)).first();
 
     const earned = await env.DB.prepare(`
@@ -893,7 +969,7 @@ async function handleAction(env, chatId, user, action) {
       `Your referral link:\n${link}\n\n` +
       `📊 <b>Your referral stats</b>\n` +
       `Invited users: ${fmt(invited?.total)}\n` +
-      `Qualified referrals: 0 (qualification check not connected yet)\n` +
+      `Qualified referrals: ${fmt(qualified?.total)}\n` +
       `Referral DRAGON earned: ${fmt(earned?.total)}\n\n` +
       `Reward: 2,500 DRAGON after your invited friend joins the official channel and completes their first verified task.\n\n` +
       `Advertiser commission: 1% on eligible paid campaigns.`
@@ -935,7 +1011,7 @@ async function handleAction(env, chatId, user, action) {
   }
 }
 
-async function handleCallback(env, callback) {
+async function handleCallback(env, callback, ctx) {
   const data = callback.data;
   const chatId = callback.message.chat.id;
   const user = callback.from;
@@ -957,6 +1033,20 @@ async function handleCallback(env, callback) {
   }
 
   await registerUser(env, user);
+
+  // Views - PR GRAM style: post alone, silent 10s, buttons on post
+  if (data === "earn_views") {
+    const blockedUntil = await earnBlockedUntil(env, user.id);
+    if (blockedUntil) return sendMessage(env, chatId, earnBlockText(blockedUntil));
+    return startViews(env, chatId, user, ctx);
+  }
+  if (data.startsWith("view_next_")) {
+    const parts = data.split("_"); // view_next_<taskId>_<msgId>
+    return nextView(env, chatId, user, callback, parts[2], parts[3], ctx);
+  }
+  if (data.startsWith("view_report_")) {
+    return reportView(env, chatId, user, callback, data.replace("view_report_", ""));
+  }
 
   if (data.startsWith("earn_cat_") || data === "earn_back" || data.startsWith("task_check_")) {
     const blockedUntil = await earnBlockedUntil(env, user.id);
@@ -1033,10 +1123,9 @@ async function handleMessage(env, message) {
   return showHome(env, chatId, user.id);
 }
 
-// ---------- REWARD SETTLEMENT (ads) ----------
-// A reward is paid only when BOTH happen, in either order:
-//   1. the user's page confirms the ad finished (client_completed)
-//   2. Monetag sends a valued postback for the same session (postback_seen)
+// ---------- REWARD SETTLEMENT (TADS ads) ----------
+// TADS has no server postback like Monetag. Reward is paid when the Web App confirms the ad finished.
+// Session is created in /api/ad/start, completed in /api/ad/complete. One session = one reward, atomic via status claim.
 
 async function settleAd(env, sessionId, userId) {
   const isTest = env.ADS_TEST_MODE === "true";
@@ -1045,7 +1134,7 @@ async function settleAd(env, sessionId, userId) {
   const claim = await env.DB.prepare(`
     UPDATE ad_events SET status = ?
     WHERE session_id = ? AND telegram_id = ?
-      AND status IN ('postback_seen', 'client_completed')
+      AND status IN ('pending_verification', 'client_completed')
   `).bind(finalStatus, sessionId, String(userId)).run();
 
   if (!claim.meta || claim.meta.changes !== 1) {
@@ -1067,84 +1156,10 @@ async function settleAd(env, sessionId, userId) {
     env.DB.prepare(`
       INSERT INTO ledger (telegram_id, amount, description, created_at)
       VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-    `).bind(String(userId), AD_REWARD, "Monetag rewarded ad")
+    `).bind(String(userId), AD_REWARD, "TADS rewarded ad")
   ]);
 
   return true;
-}
-
-async function setCallbackStatus(env, eventKey, status) {
-  await env.DB.prepare(`
-    UPDATE provider_callbacks SET status = ? WHERE provider = 'monetag' AND event_id = ?
-  `).bind(status, eventKey).run();
-}
-
-// ---------- MONETAG POSTBACK ----------
-
-async function handleMonetagPostback(request, env) {
-  const url = new URL(request.url);
-
-  if (!env.MONETAG_POSTBACK_SECRET || url.searchParams.get("secret") !== env.MONETAG_POSTBACK_SECRET) {
-    return new Response("Forbidden", { status: 403 });
-  }
-
-  const p = Object.fromEntries(url.searchParams.entries());
-  delete p.secret;
-
-  const ymid = String(p.ymid || "");
-  const telegramId = String(p.telegram_id || "");
-
-  if (!ymid) {
-    return new Response("Missing ymid", { status: 400 });
-  }
-
-  const zoneOk = String(p.zone_id || "") === AD_ZONE_ID;
-  const rewardable = p.reward_event_type === "valued" && zoneOk;
-
-  const eventKey = [ymid, p.event_type || "", p.reward_event_type || "", telegramId].join(":");
-
-  await env.DB.prepare(`
-    INSERT OR IGNORE INTO provider_callbacks
-      (provider, event_id, telegram_id, payload, status, received_at)
-    VALUES ('monetag', ?, ?, ?, ?, CURRENT_TIMESTAMP)
-  `).bind(
-    eventKey,
-    telegramId || null,
-    JSON.stringify(p),
-    rewardable ? "reward_candidate" : "not_rewardable"
-  ).run();
-
-  if (!rewardable) {
-    return new Response("OK");
-  }
-
-  const session = await env.DB.prepare(`
-    SELECT session_id, telegram_id, status FROM ad_events WHERE session_id = ?
-  `).bind(ymid).first();
-
-  if (!session || (telegramId && String(session.telegram_id) !== telegramId)) {
-    await setCallbackStatus(env, eventKey, "no_matching_session");
-    return new Response("OK");
-  }
-
-  if (session.status === "pending_verification") {
-    await env.DB.prepare(`
-      UPDATE ad_events SET status = 'postback_seen'
-      WHERE session_id = ? AND status = 'pending_verification'
-    `).bind(ymid).run();
-    await setCallbackStatus(env, eventKey, "waiting_for_client");
-    return new Response("OK");
-  }
-
-  if (session.status === "client_completed") {
-    const credited = await settleAd(env, ymid, session.telegram_id);
-    await setCallbackStatus(env, eventKey, credited ? "credited" : "duplicate_ignored");
-    console.log("MONETAG REWARD SETTLED", ymid, credited);
-    return new Response("OK");
-  }
-
-  await setCallbackStatus(env, eventKey, "duplicate_ignored");
-  return new Response("OK");
 }
 
 // ---------- WEB APP AUTH AND API ----------
@@ -1300,12 +1315,7 @@ async function handleApi(request, env) {
       return Response.json({ error: "Unknown ad session." }, { status: 404 });
     }
 
-    if (row.status === "pending_verification") {
-      await env.DB.prepare(`
-        UPDATE ad_events SET status = 'client_completed'
-        WHERE session_id = ? AND telegram_id = ? AND status = 'pending_verification'
-      `).bind(sessionId, id).run();
-    } else if (row.status === "postback_seen") {
+    if (row.status === "pending_verification" || row.status === "client_completed") {
       await settleAd(env, sessionId, id);
     }
 
@@ -1333,7 +1343,7 @@ async function handleApi(request, env) {
     return Response.json({
       success: true,
       pending: true,
-      message: "Ad watched. Waiting for Monetag confirmation."
+      message: "Ad watched. Reward credited."
     });
   }
 
@@ -1341,15 +1351,11 @@ async function handleApi(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === "/health") {
       return Response.json({ status: "online", app: "DRAGON Marketplace" });
-    }
-
-    if (url.pathname === "/monetag-postback" && request.method === "GET") {
-      return handleMonetagPostback(request, env);
     }
 
     if (url.pathname === "/telegram-webhook" && request.method === "POST") {
@@ -1364,7 +1370,7 @@ export default {
 
       try {
         if (update.message) await handleMessage(env, update.message);
-        if (update.callback_query) await handleCallback(env, update.callback_query);
+        if (update.callback_query) await handleCallback(env, update.callback_query, ctx);
         if (update.message_reaction) await recordReaction(env, update.message_reaction);
       } catch (error) {
         console.log("UPDATE ERROR", String(error && error.stack ? error.stack : error));
