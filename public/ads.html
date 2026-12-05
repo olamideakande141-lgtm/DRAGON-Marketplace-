@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DRAGON Watch Ads</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src='//libtl.com/sdk.js' data-zone='12353542' data-sdk='show_12353542'></script>
+<script src="https://js.tads.me/v1/tads.js"></script>
 <style>
   body { font-family: system-ui, sans-serif; background: #111827; color: #f9fafb; margin: 0; padding: 20px; text-align: center; }
   h1 { font-size: 22px; }
@@ -44,7 +44,7 @@ let busy = false;
 
 debugEl.textContent =
   "Auth: " + (initData ? "telegram" : (hasAuth ? "link" : "none")) +
-  " | Ad SDK: " + (typeof show_12353542 === "function" ? "loaded" : "NOT loaded");
+  " | Ad SDK: " + (typeof window.tads !== "undefined" ? "loaded" : "NOT loaded");
 
 function setStatus(text) { statusEl.textContent = text; }
 
@@ -86,7 +86,7 @@ async function loadMe() {
 watchBtn.addEventListener("click", async () => {
   if (busy) return;
 
-  if (typeof show_12353542 !== "function") {
+  if (typeof window.tads === "undefined" || typeof window.tads.show !== "function") {
     setStatus("The ad provider did not load. Check your connection, then tap again.");
     return;
   }
@@ -100,7 +100,13 @@ watchBtn.addEventListener("click", async () => {
     await api("/api/ad/start", { sessionId });
 
     setStatus("▶ Advertisement is playing...");
-    await show_12353542({ ymid: sessionId });
+    await new Promise((resolve, reject) => {
+      window.tads.show({
+        onComplete: () => resolve(),
+        onClose: () => reject(new Error("Advertisement was not completed.")),
+        onError: () => reject(new Error("Ad failed to load."))
+      });
+    });
 
     setStatus("Ad finished. Checking your reward...");
     const data = await api("/api/ad/complete", { sessionId });
