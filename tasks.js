@@ -7,7 +7,7 @@ const CATEGORIES = {
   channels: { label: "📢 Channels", kind: "channel", verifiable: true },
   groups: { label: "👥 Groups", kind: "group", verifiable: true },
   bots: { label: "🤖 Bots", kind: "bot", verifiable: false },
-  views: { label: "👁 Views", kind: "view", verifiable: false },
+  views: { label: "👁 Views", kind: "view", verifiable: true },
   reactions: { label: "❤️ Reactions", kind: "reaction", verifiable: false },
   boost: { label: "⚡ Boost", kind: "boost", verifiable: false }
 };
@@ -82,6 +82,23 @@ async function openTasksFor(env, tasks, user) {
   return open;
 }
 
+// Live view tasks the user has not claimed yet (for Earn menu count)
+async function openViewsFor(env, user) {
+  const tasks = await liveTasks(env, "view");
+  const open = [];
+  for (const t of tasks) {
+    const done = await env.DB.prepare(`
+      SELECT 1 FROM view_claims WHERE task_id = ? AND telegram_id = ?
+    `).bind(t.id, String(user.id)).first();
+    if (done) continue;
+    // skip own campaign
+    const camp = await env.DB.prepare(`SELECT advertiser_id FROM campaigns WHERE id = (SELECT campaign_id FROM tasks WHERE id = ?)`).bind(t.id).first();
+    if (camp && String(camp.advertiser_id) === String(user.id)) continue;
+    open.push(t);
+  }
+  return open;
+}
+
 // Main Earn screen: category buttons with live counts
 export async function showEarnMenu(env, chatId, user) {
   const counts = {};
@@ -90,6 +107,10 @@ export async function showEarnMenu(env, chatId, user) {
     const cat = CATEGORIES[key];
     if (!cat.verifiable) {
       counts[key] = 0;
+      continue;
+    }
+    if (key === "views") {
+      counts[key] = (await openViewsFor(env, user)).length;
       continue;
     }
     const tasks = await liveTasks(env, cat.kind);
@@ -104,7 +125,7 @@ export async function showEarnMenu(env, chatId, user) {
         { text: `👥 Groups · ${counts.groups}`, callback_data: "earn_cat_groups" }
       ],
       [
-        { text: `👁 Views · ${counts.views}`, callback_data: "earn_cat_views" },
+        { text: `👁 Views · ${counts.views}`, callback_data: "earn_views" },
         { text: `🤖 Bots · ${counts.bots}`, callback_data: "earn_cat_bots" }
       ],
       [
@@ -121,6 +142,11 @@ export async function showEarnMenu(env, chatId, user) {
 export async function showCategory(env, chatId, user, key) {
   const cat = CATEGORIES[key];
   if (!cat) return send(env, chatId, "Unknown category.");
+
+  // Views is handled by viewflow.js (PR GRAM style) - never show it as a link list
+  if (key === "views") {
+    return send(env, chatId, "👁 <b>Views</b>\n\nTap Views from the Earn menu to start viewing posts.", { inline_keyboard: [[{ text: "👁 Start Views", callback_data: "earn_views" }], [{ text: "⬅️ Back to categories", callback_data: "earn_back" }]] });
+  }
 
   if (!cat.verifiable) {
     return send(
@@ -245,7 +271,13 @@ export async function checkTask(env, chatId, user, taskId) {
     env.DB.prepare(`
       INSERT INTO ledger (telegram_id, amount, description, created_at)
       VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-    `).bind(userId, t.reward, "Task reward: " + t.title)
+    `).bind(userId, t.reward, "Task reward: " + t.title),
+
+    // Referral qualification: first verified task qualifies the referred user
+    env.DB.prepare(`
+      UPDATE referrals SET reward_status = 'qualified', qualified_at = CURRENT_TIMESTAMP
+      WHERE referred_id = ? AND reward_status = 'pending'
+    `).bind(userId)
   ];
 
   if (finished) {
