@@ -1,7 +1,7 @@
 import { handleAdminMessage, handleAdminApi } from "./admin.js";
 import { showEarnMenu, showCategory, checkTask, recordReaction } from "./tasks.js";
 import { runMembershipSweep } from "./membership.js";
-import { startViews, nextView, reportView } from "./viewflow.js";
+import { startViews, handleViewCallback } from "./viewflow.js";
 
 const CHANNEL = "@DRAGONMarketplace";
 const SUPPORT = "https://t.me/dragon_supports_bot";
@@ -170,9 +170,6 @@ async function registerUser(env, user, referrer = null) {
   }
 }
 
-// Pay referrer 2500 DRAGON for every qualified referral not yet paid.
-// A referral becomes 'qualified' when the referred user completes their first verified task (join / view / reaction).
-// This runs when the referrer opens Refer Friends, so payout is guaranteed even if qualification happened in tasks.js / viewflow.js
 async function payQualifiedReferrals(env, referrerId) {
   const rows = await env.DB.prepare(`
     SELECT referred_id FROM referrals
@@ -189,11 +186,9 @@ async function payQualifiedReferrals(env, referrerId) {
       env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(2500, String(referrerId)),
       env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(String(referrerId), 2500, "Referral reward: " + r.referred_id),
     ]);
-    // 1% advertiser commission is handled at campaign creation time in tasks.js / promote flow - see audit log for paid campaigns
   }
 }
 
-// Returns the time earning is paused until, or null if the user can earn
 async function earnBlockedUntil(env, userId) {
   const row = await env.DB.prepare(`
     SELECT earn_block_until FROM users WHERE telegram_id = ?
@@ -276,6 +271,13 @@ function usernameFromDestination(destination) {
   return m ? m[1] : null;
 }
 
+// FIXED: for Views, parse https://t.me/dragonmarketplace/92 -> { chat_username: "dragonmarketplace", post_id: "92" }
+function parseViewDestination(destination) {
+  const m = String(destination || "").match(/t\.me\/(c\/\d+|[A-Za-z][A-Za-z0-9_]{4,})\/(\d+)$/i);
+  if (!m) return null;
+  return { chat_username: m[1], post_id: m[2] };
+}
+
 function priceFor(type, quantity) {
   const info = CAMPAIGN_TYPES[type];
   if (!info || info.unit === null) return null;
@@ -286,7 +288,6 @@ function botIdFromToken(env) {
   return Number(String(env.BOT_TOKEN).split(":")[0]);
 }
 
-// true only if the bot is an admin of the channel or group in the link
 async function botIsAdminIn(env, destination) {
   const username = usernameFromDestination(destination);
   if (!username) return false;
@@ -300,14 +301,17 @@ async function botIsAdminIn(env, destination) {
   return r.result.status === "administrator" || r.result.status === "creator";
 }
 
-// For Views: bot must be able to copy the post. Check bot can read the channel (admin or member). Private c/ links need bot in channel.
+// FIXED for Views: try getChat first (public channel), fall back to getChatMember.
+// getChatMember alone fails for some public channels even when bot is admin.
 async function botCanCopyPost(env, destination) {
-  const m = String(destination || "").match(/t\.me\/(c\/\d+|[A-Za-z][A-Za-z0-9_]{4,})\/(\d+)/i);
-  if (!m) return false;
-  const chatId = m[1].startsWith("c/") ? "-100" + m[1].slice(2) : "@" + m[1];
+  const parsed = parseViewDestination(destination);
+  if (!parsed) return false;
+  const chatId = parsed.chat_username.startsWith("c/") ? "-100" + parsed.chat_username.slice(2) : "@" + parsed.chat_username;
+  const chat = await telegram(env, "getChat", { chat_id: chatId });
+  if (chat.ok) return true;
   const r = await telegram(env, "getChatMember", { chat_id: chatId, user_id: botIdFromToken(env) });
   if (!r.ok) return false;
-  return ["member", "administrator", "creator"].includes(r.result.status);
+  return ["member", "administrator", "creator", "restricted"].includes(r.result.status);
 }
 
 async function getDraft(env, id) {
@@ -491,8 +495,24 @@ async function createCampaign(env, chatId, user) {
     return sendMessage(env, chatId, "❌ This campaign type cannot be published yet.", promoKeyboard());
   }
 
-  const total = d.quantity * info.unit;
-  const username = usernameFromDestination(d.destination);
+  const total = Number(d.quantity) * info.unit;
+  if (!Number.isInteger(total) || total <= 0) {
+    return sendMessage(env, chatId, "❌ Invalid quantity. Start the campaign again.", promoKeyboard());
+  }
+
+  const isView = d.campaign_type === "views";
+  let username = null;
+  let postId = null;
+  if (isView) {
+    const parsed = parseViewDestination(d.destination);
+    if (!parsed) {
+      return sendMessage(env, chatId, "❌ Invalid Views link. Use https://t.me/yourchannel/123", promoKeyboard());
+    }
+    username = parsed.chat_username;
+    postId = parsed.post_id;
+  } else {
+    username = usernameFromDestination(d.destination);
+  }
 
   if (!username) {
     return sendMessage(env, chatId, "❌ Invalid destination. Start the campaign again.", promoKeyboard());
@@ -513,7 +533,6 @@ async function createCampaign(env, chatId, user) {
     );
   }
 
-  // Move the total from available to reserved in one guarded step
   const move = await env.DB.prepare(`
     UPDATE balances SET available = available - ?, reserved = reserved + ?
     WHERE telegram_id = ? AND available >= ?
@@ -536,12 +555,11 @@ async function createCampaign(env, chatId, user) {
       INSERT INTO campaigns
         (advertiser_id, campaign_type, destination, description, quantity, unit_price, total_cost, status, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP)
-    `).bind(id, d.campaign_type, d.destination, d.description, d.quantity, info.unit, total).run();
+    `).bind(id, d.campaign_type, d.destination, d.description, Number(d.quantity), info.unit, total).run();
 
     campaignId = result.meta.last_row_id;
+    if (!campaignId) throw new Error("campaign insert returned no id");
 
-    const isView = d.campaign_type === "views";
-    const postId = isView ? String(d.destination.match(/\/(\d+)$/)?.[1] || "") : null;
     const taskTitle = isView ? "View @" + username + " post " + postId : "Join @" + username;
     const taskKind = isView ? "view" : "join";
 
@@ -586,7 +604,7 @@ async function createCampaign(env, chatId, user) {
     return sendMessage(
       env,
       chatId,
-      "❌ The campaign could not be created. Your DRAGON was returned. Please try again.",
+      "❌ The campaign could not be created. Your DRAGON was returned.\n\nError: " + esc(String(err?.message || err)),
       promoKeyboard()
     );
   }
@@ -1034,18 +1052,14 @@ async function handleCallback(env, callback, ctx) {
 
   await registerUser(env, user);
 
-  // Views - PR GRAM style: post alone, silent 10s, buttons on post
+  // FIXED Views: use handleViewCallback (the export that actually exists in viewflow.js)
   if (data === "earn_views") {
     const blockedUntil = await earnBlockedUntil(env, user.id);
     if (blockedUntil) return sendMessage(env, chatId, earnBlockText(blockedUntil));
-    return startViews(env, chatId, user, ctx);
+    return startViews(env, chatId, user);
   }
-  if (data.startsWith("view_next_")) {
-    const parts = data.split("_"); // view_next_<taskId>_<msgId>
-    return nextView(env, chatId, user, callback, parts[2], parts[3], ctx);
-  }
-  if (data.startsWith("view_report_")) {
-    return reportView(env, chatId, user, callback, data.replace("view_report_", ""));
+  if (data.startsWith("view_")) {
+    return handleViewCallback(env, chatId, user, data);
   }
 
   if (data.startsWith("earn_cat_") || data === "earn_back" || data.startsWith("task_check_")) {
@@ -1079,14 +1093,12 @@ async function handleMessage(env, message) {
   const user = message.from;
   const text = message.text.trim();
 
-  // Owner-only admin command. Checked before membership so the owner always reaches it.
   if (text === "/admin") return handleAdminMessage(env, message);
 
   if (text.startsWith("/start")) {
     const parts = text.split(/\s+/);
     const referrer = parts[1] || null;
 
-    // Keep the referrer even if the new user has not joined the channel yet
     if (!(await isMember(env, user.id))) {
       await registerUser(env, user, referrer);
       return showJoinMessage(env, chatId);
@@ -1124,8 +1136,6 @@ async function handleMessage(env, message) {
 }
 
 // ---------- REWARD SETTLEMENT (TADS ads) ----------
-// TADS has no server postback like Monetag. Reward is paid when the Web App confirms the ad finished.
-// Session is created in /api/ad/start, completed in /api/ad/complete. One session = one reward, atomic via status claim.
 
 async function settleAd(env, sessionId, userId) {
   const isTest = env.ADS_TEST_MODE === "true";
@@ -1394,7 +1404,6 @@ export default {
     return new Response("DRAGON Marketplace is running.");
   },
 
-  // Runs every hour (see wrangler.toml)
   async scheduled(event, env, ctx) {
     ctx.waitUntil(runMembershipSweep(env));
   }
