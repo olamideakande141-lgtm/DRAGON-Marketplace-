@@ -1,7 +1,6 @@
 const OWNER_ID = "8323896060";
 
-// Maximum DRAGON the owner can credit or debit in one action. Change this number to raise the limit.
-const MAX_ADJUST = 10000000000000;
+// No limit for admin credits - owner can credit/debit any amount in one action.
 
 const bad = message => Response.json({ error: message }, { status: 400 });
 
@@ -135,6 +134,7 @@ async function scalar(env, sql, ...binds) {
 }
 
 async function overview(env) {
+  const providerCallbacks = await scalar(env, "SELECT COUNT(*) FROM provider_callbacks");
   return Response.json({
     totalUsers: await scalar(env, "SELECT COUNT(*) FROM users"),
     activeUsers: await scalar(env, "SELECT COUNT(*) FROM users WHERE status = 'active'"),
@@ -146,7 +146,8 @@ async function overview(env) {
     pendingCampaigns: await scalar(env, "SELECT COUNT(*) FROM campaigns WHERE status = 'pending_validation'"),
     adCompletions: await scalar(env, "SELECT COUNT(*) FROM ad_events WHERE status IN ('test_rewarded', 'rewarded')"),
     referrals: await scalar(env, "SELECT COUNT(*) FROM referrals"),
-    monetagCallbacks: await scalar(env, "SELECT COUNT(*) FROM provider_callbacks")
+    providerCallbacks,
+    monetagCallbacks: providerCallbacks
   });
 }
 
@@ -222,7 +223,7 @@ async function setStatus(request, env, adminId) {
   return Response.json({ ok: true, status: next });
 }
 
-// Owner credit or debit. Every action is capped, needs a reason, and is written to the ledger and audit log.
+// Owner credit or debit. No limit. Every action needs a reason, and is written to the ledger and audit log.
 async function adjustBalance(request, env, adminId) {
   const body = await request.json();
   const id = String(body.id || "").trim();
@@ -232,9 +233,6 @@ async function adjustBalance(request, env, adminId) {
 
   if (!/^\d{5,15}$/.test(id)) return bad("Enter a valid Telegram ID.");
   if (!Number.isSafeInteger(amount) || amount <= 0) return bad("Amount must be a whole number above 0.");
-  if (amount > MAX_ADJUST) {
-    return bad(`Amount cannot be more than ${MAX_ADJUST.toLocaleString()} DRAGON in one action.`);
-  }
   if (reason.length < 5) return bad("Reason must be at least 5 characters.");
 
   const user = await env.DB.prepare(`
