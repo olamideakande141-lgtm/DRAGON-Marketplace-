@@ -39,7 +39,6 @@ if (tg) { tg.ready(); tg.expand(); }
 
 const initData = tg ? tg.initData : "";
 const app = document.getElementById("app");
-const MAX_ADJUST = 10000000;
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({
@@ -79,7 +78,7 @@ async function overview() {
       ["DRAGON debited", s.dragonDebited], ["DRAGON available (all)", s.dragonAvailable],
       ["Active campaigns", s.activeCampaigns], ["Pending campaigns", s.pendingCampaigns],
       ["Verified ad rewards", s.adCompletions], ["Referrals", s.referrals],
-      ["Monetag callbacks", s.monetagCallbacks]
+      ["Provider callbacks", s.providerCallbacks ?? s.monetagCallbacks]
     ];
     app.innerHTML = '<div class="grid">' + cards.map(([k, v]) =>
       '<div class="card"><div class="k">' + k + '</div><div class="v">' + fmt(v) + '</div></div>'
@@ -141,7 +140,7 @@ async function openUser(id) {
       '<div class="card"><b>Balance adjustment</b>' +
         '<select id="dir"><option value="credit">Credit (add)</option><option value="debit">Debit (remove)</option></select>' +
         '<input id="amt" type="number" min="1" step="1" placeholder="Whole DRAGON amount">' +
-        '<div class="hint">Maximum ' + fmt(MAX_ADJUST) + ' DRAGON per action.</div>' +
+        '<div class="hint">No limit for admin credits.</div>' +
         '<input id="areason" placeholder="Reason (required, at least 5 characters)">' +
         '<button onclick="adjust(\'' + esc(u.telegram_id) + '\')">Apply adjustment</button></div>' +
       '<div class="card"><b>Suspend or reactivate</b>' +
@@ -171,7 +170,6 @@ async function adjust(id) {
   const reason = document.getElementById("areason").value.trim();
 
   if (!Number.isInteger(amount) || amount <= 0) { alert("Enter a whole number above 0."); return; }
-  if (amount > MAX_ADJUST) { alert("Maximum is " + fmt(MAX_ADJUST) + " DRAGON per action."); return; }
   if (reason.length < 5) { alert("Reason must be at least 5 characters."); return; }
   if (!confirm((direction === "credit" ? "Credit " : "Debit ") + fmt(amount) + " DRAGON for user " + id + "?\n\nReason: " + reason)) return;
 
