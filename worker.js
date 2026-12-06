@@ -7,7 +7,7 @@ const SUPPORT = "https://t.me/dragon_supports_bot";
 const AD_REWARD = 100;
 const ADMIN_ID = "8323896060";
 const VIEW_REWARD = 150;
-const VIEW_WAIT_MS = 10000;
+const VIEW_WAIT_MS = 12000;
 
 const SUBSCRIBER_MIN_QTY = 50;
 const QTY_PRESETS = [50, 100, 250, 500, 1000];
@@ -54,23 +54,26 @@ async function forwardPost(env, chatId, fromChatId, messageId) {
 async function ensureReportsTable(env) {
   try {
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, reporter_id TEXT, reporter_username TEXT, post_url TEXT, reason TEXT DEFAULT 'Reported post', status TEXT DEFAULT 'pending', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`).run();
-  } catch (e) { console.log("REPORT TABLE ERROR", String(e)); }
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS view_progress (telegram_id TEXT, task_id INTEGER, started_at INTEGER, PRIMARY KEY (telegram_id, task_id))`).run();
+  } catch (e) { console.log("TABLE ERROR", String(e)); }
 }
 
-// ---------- VIEWS FLOW: FORWARD + 10SEC AUTOMATIC + NEXT / REPORT ----------
+// ---------- VIEWS FLOW: FORWARD ONLY -> 12 SEC SILENT -> REWARD + NEXT / REPORT ----------
 async function getNextViewTask(env, userId) {
+  await ensureReportsTable(env);
   const row = await env.DB.prepare(`
     SELECT t.* FROM tasks t
     LEFT JOIN task_claims c ON c.task_id = t.id AND c.telegram_id = ?
-    WHERE t.kind = 'view' AND t.status = 'active' AND c.id IS NULL
+    LEFT JOIN view_progress p ON p.task_id = t.id AND p.telegram_id = ?
+    WHERE t.kind = 'view' AND t.status = 'active' AND c.id IS NULL AND p.task_id IS NULL
     ORDER BY t.id ASC LIMIT 1
-  `).bind(String(userId)).first();
-  if (row) return row;
-  return env.DB.prepare(`SELECT * FROM tasks WHERE kind='view' AND status='active' ORDER BY id ASC LIMIT 1`).first();
+  `).bind(String(userId), String(userId)).first();
+  return row || null;
 }
 
 async function creditViewReward(env, chatId, user, task) {
   const already = await env.DB.prepare(`SELECT id FROM task_claims WHERE task_id = ? AND telegram_id = ?`).bind(task?.id || 0, String(user.id)).first();
+  await env.DB.prepare(`DELETE FROM view_progress WHERE telegram_id = ? AND task_id = ?`).bind(String(user.id), task?.id || 0).run();
   if (already) return;
   await env.DB.batch([
     env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(String(user.id)),
@@ -89,23 +92,26 @@ async function creditViewReward(env, chatId, user, task) {
 }
 
 async function startViews(env, chatId, user, ctx) {
+  await ensureReportsTable(env);
+  const inProgress = await env.DB.prepare(`SELECT task_id FROM view_progress WHERE telegram_id = ?`).bind(String(user.id)).first();
+  if (inProgress) {
+    return sendMessage(env, chatId, "Please wait, your current view is still counting. Your reward will arrive soon.");
+  }
   const task = await getNextViewTask(env, user.id);
-  if (!task) return sendMessage(env, chatId, "No view post available now, check later.");
+  if (!task) return sendMessage(env, chatId, "No new view post available now, check later. You have viewed all available posts.");
   const fromChat = task.chat_username ? "@" + task.chat_username : CHANNEL;
   const msgId = Number(task.post_id);
   if (!msgId) return sendMessage(env, chatId, "This view task has no post. Tap Next.");
+  try {
+    await env.DB.prepare(`INSERT INTO view_progress (telegram_id, task_id, started_at) VALUES (?, ?, ?)`).bind(String(user.id), task.id, Math.floor(Date.now()/1000)).run();
+  } catch { return sendMessage(env, chatId, "Please wait, your current view is still counting."); }
   const forwarded = await forwardPost(env, chatId, fromChat, msgId);
   if (!forwarded.ok) {
-    await sendMessage(env, chatId, `👁 View this post:\nhttps://t.me/${task.chat_username}/${task.post_id}\n\nView it, your reward will arrive automatically after 10 seconds.`);
-  } else {
-    await sendMessage(env, chatId, "View this post. Your reward will arrive automatically after 10 seconds:", {
-      inline_keyboard: [
-        [{ text: "🔗 Open Original Post", url: `https://t.me/${task.chat_username}/${task.post_id}` }],
-        [{ text: "➡️ Next Post", callback_data: "view_next" }],
-        [{ text: "🚩 Report Post", callback_data: `view_report_${task.id}` }]
-      ]
-    });
+    await env.DB.prepare(`DELETE FROM view_progress WHERE telegram_id = ? AND task_id = ?`).bind(String(user.id), task.id).run();
+    await sendMessage(env, chatId, `👁 View this post:\nhttps://t.me/${task.chat_username}/${task.post_id}\n\nIf the post does not open, wait for the next screen to report it.`);
+    return;
   }
+  // 12 SECONDS SILENT - no message, no buttons here
   if (ctx?.waitUntil) {
     ctx.waitUntil((async () => { await sleep(VIEW_WAIT_MS); await creditViewReward(env, chatId, user, task); })());
   } else {
@@ -121,8 +127,6 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
     const taskId = Number(data.replace("view_report_", ""));
     const task = await env.DB.prepare(`SELECT * FROM tasks WHERE id = ?`).bind(taskId).first();
     const postUrl = `https://t.me/${task?.chat_username || ""}/${task?.post_id || ""}`;
-
-    // --- ADMIN REPORT: save to DB for Admin Panel ---
     await ensureReportsTable(env);
     const alreadyReported = await env.DB.prepare(`SELECT id FROM reports WHERE task_id = ? AND reporter_id = ?`).bind(taskId, String(user.id)).first();
     if (alreadyReported) {
@@ -130,15 +134,11 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
       return;
     }
     await env.DB.prepare(`INSERT INTO reports (task_id, reporter_id, reporter_username, post_url, reason, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', CURRENT_TIMESTAMP)`).bind(taskId, String(user.id), user.username || "", postUrl, "Reported post").run();
-
-    // Count reports for this task - auto-pause after 3 reports
     const countRow = await env.DB.prepare(`SELECT COUNT(*) AS total FROM reports WHERE task_id = ? AND status != 'dismissed'`).bind(taskId).first();
     const reportCount = Number(countRow?.total || 0);
     if (reportCount >= 3 && task) {
       await env.DB.prepare(`UPDATE tasks SET status = 'paused' WHERE id = ?`).bind(taskId).run();
     }
-
-    // Still send Telegram DM to admin
     await sendMessage(env, ADMIN_ID,
       `🚩 <b>REPORT POST #${reportCount}</b>\n\nFrom: @${esc(user.username || "")} (ID: ${user.id})\nTask ID: ${taskId}\nPost: ${esc(task?.title || "")} - ${postUrl}\nTotal reports for this post: ${reportCount}${reportCount >= 3 ? "\n⚠️ Post auto-paused after 3 reports." : ""}\n\nCheck Admin Panel > Reports.`
     );
@@ -559,7 +559,6 @@ async function handleMessage(env, message, ctx) {
   const user = message.from;
   const text = (message.text || "").trim();
   const isForwarded = !!(message.forward_from_chat || message.forward_from || message.forward_date || message.forward_from_message_id);
-
   if (isForwarded) {
     const fromChat = message.forward_from_chat;
     const fromUsername = fromChat?.username || "";
@@ -575,7 +574,6 @@ async function handleMessage(env, message, ctx) {
     await sendMessage(env, chatId, "❌ I could not read that forwarded post. Forward from a public channel post.");
     return;
   }
-
   if (!message.text) return;
   if (text === "/admin") return handleAdminMessage(env, message);
   if (text.startsWith("/start")) {
