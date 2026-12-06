@@ -48,11 +48,11 @@ async function sendMessage(env, chatId, text, keyboard = null) {
   if (keyboard) data.reply_markup = keyboard;
   return telegram(env, "sendMessage", data);
 }
-async function copyPost(env, chatId, fromChatId, messageId) {
-  return telegram(env, "copyMessage", { chat_id: chatId, from_chat_id: fromChatId, message_id: messageId });
+async function forwardPost(env, chatId, fromChatId, messageId) {
+  return telegram(env, "forwardMessage", { chat_id: chatId, from_chat_id: fromChatId, message_id: messageId });
 }
 
-// ---------- NEW VIEWS FLOW: FORWARD + 10SEC SILENT + NEXT / REPORT ----------
+// ---------- VIEWS FLOW: FORWARD + 10SEC AUTOMATIC + NEXT / REPORT ----------
 async function getNextViewTask(env, userId) {
   const row = await env.DB.prepare(`
     SELECT t.* FROM tasks t
@@ -61,11 +61,12 @@ async function getNextViewTask(env, userId) {
     ORDER BY t.id ASC LIMIT 1
   `).bind(String(userId)).first();
   if (row) return row;
-  // fallback: any active view task
   return env.DB.prepare(`SELECT * FROM tasks WHERE kind='view' AND status='active' ORDER BY id ASC LIMIT 1`).first();
 }
 
 async function creditViewReward(env, chatId, user, task) {
+  const already = await env.DB.prepare(`SELECT id FROM task_claims WHERE task_id = ? AND telegram_id = ?`).bind(task?.id || 0, String(user.id)).first();
+  if (already) return;
   await env.DB.batch([
     env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(String(user.id)),
     env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(VIEW_REWARD, String(user.id)),
@@ -88,12 +89,19 @@ async function startViews(env, chatId, user, ctx) {
   const fromChat = task.chat_username ? "@" + task.chat_username : CHANNEL;
   const msgId = Number(task.post_id);
   if (!msgId) return sendMessage(env, chatId, "This view task has no post. Tap Next.");
-  const copied = await copyPost(env, chatId, fromChat, msgId);
-  if (!copied.ok) {
-    // fallback: send link
-    await sendMessage(env, chatId, `👁 View this post:\nhttps://t.me/${task.chat_username}/${task.post_id}\n\nJust dey view am, reward go come after 10sec.`);
+  const forwarded = await forwardPost(env, chatId, fromChat, msgId);
+  if (!forwarded.ok) {
+    await sendMessage(env, chatId, `👁 View this post:\nhttps://t.me/${task.chat_username}/${task.post_id}\n\nView it, your reward will arrive automatically after 10 seconds.`);
+  } else {
+    await sendMessage(env, chatId, "View this post. Your reward will arrive automatically after 10 seconds:", {
+      inline_keyboard: [
+        [{ text: "🔗 Open Original Post", url: `https://t.me/${task.chat_username}/${task.post_id}` }],
+        [{ text: "➡️ Next Post", callback_data: "view_next" }],
+        [{ text: "🚩 Report Post", callback_data: `view_report_${task.id}` }]
+      ]
+    });
   }
-  // 10 SEC SILENT - user just dey view, no message
+  // AUTOMATIC AFTER 10 SECONDS
   if (ctx?.waitUntil) {
     ctx.waitUntil((async () => { await sleep(VIEW_WAIT_MS); await creditViewReward(env, chatId, user, task); })());
   } else {
@@ -202,7 +210,7 @@ async function getBalance(env, userId) {
   return env.DB.prepare(`SELECT available, test_credits, reserved FROM balances WHERE telegram_id = ?`).bind(String(userId)).first();
 }
 
-// ---------- PROMOTE (same as before) ----------
+// ---------- PROMOTE ----------
 function validateDestination(type, raw) {
   const text = String(raw || "").trim();
   if (type === "channel" || type === "group") {
@@ -529,22 +537,19 @@ async function handleMessage(env, message, ctx) {
   const text = (message.text || "").trim();
   const isForwarded = !!(message.forward_from_chat || message.forward_from || message.forward_date || message.forward_from_message_id);
 
-  // --- FORWARDED POST FROM ADVERTISER -> save as Views task ---
   if (isForwarded) {
     const fromChat = message.forward_from_chat;
     const fromUsername = fromChat?.username || "";
-    const fromId = fromChat?.id;
     const origMsgId = message.forward_from_message_id;
     if (fromUsername && origMsgId) {
-      // Prevent duplicate
       const exists = await env.DB.prepare(`SELECT id FROM tasks WHERE chat_username = ? AND post_id = ? AND kind='view'`).bind(fromUsername, String(origMsgId)).first();
       if (!exists) {
         await env.DB.prepare(`INSERT INTO tasks (title, chat_username, reward, status, kind, post_id, created_at) VALUES (?, ?, ?, 'active', 'view', ?, CURRENT_TIMESTAMP)`).bind("View @" + fromUsername + " post " + origMsgId, fromUsername, VIEW_REWARD, String(origMsgId)).run();
       }
-      await sendMessage(env, chatId, `✅ Post received.\nView @${fromUsername} post ${origMsgId} go show to earners.\nReward per view: ${VIEW_REWARD} DRAGON`);
+      await sendMessage(env, chatId, `✅ Post received.\nView @${fromUsername} post ${origMsgId} will show to earners.\nReward per view: ${VIEW_REWARD} DRAGON`);
       return;
     }
-    await sendMessage(env, chatId, "❌ I no fit read that forwarded post. Forward from a public channel post.");
+    await sendMessage(env, chatId, "❌ I could not read that forwarded post. Forward from a public channel post.");
     return;
   }
 
