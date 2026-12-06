@@ -2,11 +2,13 @@ import { handleAdminMessage, handleAdminApi } from "./admin.js";
 import { showEarnMenu, showCategory, checkTask, recordReaction } from "./tasks.js";
 import { runMembershipSweep } from "./membership.js";
 import { handleViewCallback } from "./viewflow.js";
+import { recordChatMember, showBroadcastMenu, startBroadcast, handleBroadcastText, sendBroadcast } from "./broadcast.js";
 
 const CHANNEL = "@DRAGONMarketplace";
 const SUPPORT = "https://t.me/dragon_supports_bot";
 const AD_REWARD = 100;
 const AD_ZONE_ID = "12353542";
+const OWNER_ID = "8323896060";
 
 const SUBSCRIBER_MIN_QTY = 50;
 const QTY_PRESETS = [50, 100, 250, 500, 1000];
@@ -1022,6 +1024,17 @@ async function handleCallback(env, callback, ctx) {
     callback_query_id: callback.id
   });
 
+  // Owner-only broadcast buttons
+  if (String(user.id) === OWNER_ID && data.startsWith("bc_")) {
+    if (data === "bc_all") return startBroadcast(env, chatId, "all");
+    if (data === "bc_pick") return startBroadcast(env, chatId, "selected");
+    if (data === "bc_send") return sendBroadcast(env, chatId);
+    if (data === "bc_cancel") {
+      await env.DB.prepare(`DELETE FROM broadcast_drafts WHERE telegram_id = ?`).bind(OWNER_ID).run();
+      return sendMessage(env, chatId, "Broadcast cancelled.");
+    }
+  }
+
   if (data === "check_join") {
     if (!(await isMember(env, user.id))) {
       return sendMessage(env, chatId, "❌ You have not joined the official channel yet.");
@@ -1072,8 +1085,14 @@ async function handleMessage(env, message) {
   const user = message.from;
   const text = message.text.trim();
 
-  // Owner-only admin command. Checked before membership so the owner always reaches it.
+  // Owner-only admin and broadcast commands. Checked before membership so the owner always reaches them.
   if (text === "/admin") return handleAdminMessage(env, message);
+
+  if (String(user.id) === OWNER_ID) {
+    if (text === "/broadcast") return showBroadcastMenu(env, chatId);
+    // If a broadcast is waiting for its text, this message is the content
+    if (await handleBroadcastText(env, chatId, text)) return;
+  }
 
   if (text.startsWith("/start")) {
     const parts = text.split(/\s+/);
@@ -1449,6 +1468,7 @@ export default {
         if (update.message) await handleMessage(env, update.message);
         if (update.callback_query) await handleCallback(env, update.callback_query, ctx);
         if (update.message_reaction) await recordReaction(env, update.message_reaction);
+        if (update.my_chat_member) await recordChatMember(env, update.my_chat_member);
       } catch (error) {
         console.log("UPDATE ERROR", String(error && error.stack ? error.stack : error));
       }
