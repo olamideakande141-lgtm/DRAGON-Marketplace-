@@ -4,11 +4,11 @@ const TASK_LIST_LIMIT = 20;
 const fmt = n => Number(n || 0).toLocaleString();
 
 const CATEGORIES = {
-  channels: { label: "📢 Channels", kind: "channel", verifiable: true },
-  groups: { label: "👥 Groups", kind: "group", verifiable: true },
+  channels: { label: "📢 Channels", kind: "join", verifiable: true },
+  groups: { label: "👥 Groups", kind: "join", verifiable: true },
   bots: { label: "🤖 Bots", kind: "bot", verifiable: false },
   views: { label: "👁 Views", kind: "view", verifiable: true },
-  reactions: { label: "❤️ Reactions", kind: "reaction", verifiable: false },
+  reactions: { label: "❤️ Reactions", kind: "reaction", verifiable: true },
   boost: { label: "⚡ Boost", kind: "boost", verifiable: false }
 };
 
@@ -36,6 +36,7 @@ async function membership(env, chatUsername, userId) {
   return ["member", "administrator", "creator"].includes(r.result.status);
 }
 
+// Records a reaction from Telegram. Only non-anonymous, added reactions are kept.
 export async function recordReaction(env, reaction) {
   const chatUsername = reaction.chat && reaction.chat.username;
   const userId = reaction.user && reaction.user.id;
@@ -49,10 +50,10 @@ export async function recordReaction(env, reaction) {
   `).bind(chatUsername, reaction.message_id, String(userId)).run();
 }
 
-// Live join tasks that still have funds in their campaign reserve
+// Live tasks of a kind that still have funds in their campaign reserve
 async function liveTasks(env, kind) {
   const rows = await env.DB.prepare(`
-    SELECT t.id, t.title, t.chat_username, t.reward, t.kind
+    SELECT t.id, t.title, t.chat_username, t.reward, t.kind, t.message_id
     FROM tasks t
     JOIN campaigns c ON c.id = t.campaign_id
     JOIN campaign_reserves r ON r.campaign_id = c.id
@@ -65,7 +66,7 @@ async function liveTasks(env, kind) {
   return rows.results || [];
 }
 
-// Tasks the user has not completed and is not already a member of
+// Join tasks the user has not completed and is not already a member of
 async function openTasksFor(env, tasks, user) {
   const open = [];
   for (const t of tasks) {
@@ -82,6 +83,20 @@ async function openTasksFor(env, tasks, user) {
   return open;
 }
 
+// Reaction tasks the user has not completed and has not already reacted to
+async function openReactionsFor(env, tasks, user) {
+  const open = [];
+  for (const t of tasks) {
+    const done = await env.DB.prepare(`
+      SELECT 1 FROM task_claims WHERE task_id = ? AND telegram_id = ?
+    `).bind(t.id, String(user.id)).first();
+    if (done) continue;
+
+    open.push(t);
+  }
+  return open;
+}
+
 // Live view tasks the user has not claimed yet (for Earn menu count)
 async function openViewsFor(env, user) {
   const tasks = await liveTasks(env, "view");
@@ -91,9 +106,12 @@ async function openViewsFor(env, user) {
       SELECT 1 FROM view_claims WHERE task_id = ? AND telegram_id = ?
     `).bind(t.id, String(user.id)).first();
     if (done) continue;
-    // skip own campaign
-    const camp = await env.DB.prepare(`SELECT advertiser_id FROM campaigns WHERE id = (SELECT campaign_id FROM tasks WHERE id = ?)`).bind(t.id).first();
+
+    const camp = await env.DB.prepare(`
+      SELECT advertiser_id FROM campaigns WHERE id = (SELECT campaign_id FROM tasks WHERE id = ?)
+    `).bind(t.id).first();
     if (camp && String(camp.advertiser_id) === String(user.id)) continue;
+
     open.push(t);
   }
   return open;
@@ -111,6 +129,10 @@ export async function showEarnMenu(env, chatId, user) {
     }
     if (key === "views") {
       counts[key] = (await openViewsFor(env, user)).length;
+      continue;
+    }
+    if (key === "reactions") {
+      counts[key] = (await openReactionsFor(env, await liveTasks(env, "reaction"), user)).length;
       continue;
     }
     const tasks = await liveTasks(env, cat.kind);
@@ -143,7 +165,6 @@ export async function showCategory(env, chatId, user, key) {
   const cat = CATEGORIES[key];
   if (!cat) return send(env, chatId, "Unknown category.");
 
-  // Views is handled by viewflow.js (PR GRAM style) - never show it as a link list
   if (key === "views") {
     return send(env, chatId, "👁 <b>Views</b>\n\nTap Views from the Earn menu to start viewing posts.", { inline_keyboard: [[{ text: "👁 Start Views", callback_data: "earn_views" }], [{ text: "⬅️ Back to categories", callback_data: "earn_back" }]] });
   }
@@ -157,7 +178,16 @@ export async function showCategory(env, chatId, user, key) {
     );
   }
 
-  const tasks = await openTasksFor(env, await liveTasks(env, cat.kind), user);
+  let tasks;
+  let intro;
+
+  if (key === "reactions") {
+    tasks = await openReactionsFor(env, await liveTasks(env, "reaction"), user);
+    intro = "1. Tap the post and react to it with a normal (not anonymous) reaction.\n2. Come back and tap ✅ Check.";
+  } else {
+    tasks = await openTasksFor(env, await liveTasks(env, cat.kind), user);
+    intro = "1. Tap the task and join.\n2. Come back and tap ✅ Check.";
+  }
 
   if (!tasks.length) {
     return send(
@@ -170,10 +200,15 @@ export async function showCategory(env, chatId, user, key) {
 
   const keyboard = {
     inline_keyboard: [
-      ...tasks.map(t => [
-        { text: `+${fmt(t.reward)} | ${t.title}`, url: `https://t.me/${t.chat_username}` },
-        { text: "✅ Check", callback_data: `task_check_${t.id}` }
-      ]),
+      ...tasks.map(t => {
+        const url = t.kind === "reaction" && t.message_id
+          ? `https://t.me/${t.chat_username}/${t.message_id}`
+          : `https://t.me/${t.chat_username}`;
+        return [
+          { text: `+${fmt(t.reward)} | ${t.title}`, url },
+          { text: "✅ Check", callback_data: `task_check_${t.id}` }
+        ];
+      }),
       [{ text: "⬅️ Back to categories", callback_data: "earn_back" }]
     ]
   };
@@ -181,7 +216,7 @@ export async function showCategory(env, chatId, user, key) {
   return send(
     env,
     chatId,
-    `${cat.label}\n\n1. Tap the task and join.\n2. Come back and tap ✅ Check.\n\nReward is paid once after we verify.`,
+    `${cat.label}\n\n${intro}\n\nReward is paid once after we verify.`,
     keyboard
   );
 }
@@ -190,11 +225,11 @@ export async function checkTask(env, chatId, user, taskId) {
   const userId = String(user.id);
 
   const t = await env.DB.prepare(`
-    SELECT id, title, chat_username, reward, status, kind, campaign_id
+    SELECT id, title, chat_username, reward, status, kind, campaign_id, message_id
     FROM tasks WHERE id = ?
   `).bind(Number(taskId)).first();
 
-  if (!t || t.status !== "active" || t.kind !== "join" || !t.campaign_id) {
+  if (!t || t.status !== "active" || (t.kind !== "join" && t.kind !== "reaction") || !t.campaign_id) {
     return send(env, chatId, "This task is no longer available.");
   }
 
@@ -220,14 +255,29 @@ export async function checkTask(env, chatId, user, taskId) {
     return send(env, chatId, "You cannot complete your own campaign.");
   }
 
-  const member = await membership(env, t.chat_username, user.id);
+  if (t.kind === "reaction") {
+    const reacted = await env.DB.prepare(`
+      SELECT 1 FROM reaction_events
+      WHERE chat_username = ? AND message_id = ? AND telegram_id = ?
+    `).bind(t.chat_username, t.message_id, userId).first();
 
-  if (member === null) {
-    return send(env, chatId, "⚠️ We could not verify your membership right now. Try again in a minute.");
-  }
+    if (!reacted) {
+      return send(
+        env,
+        chatId,
+        "❌ We have not seen your reaction yet. Open the post, react to it, wait a few seconds, then tap Check again.\n\nAnonymous reactions cannot be verified."
+      );
+    }
+  } else {
+    const member = await membership(env, t.chat_username, user.id);
 
-  if (!member) {
-    return send(env, chatId, "❌ You have not joined yet. Tap the task, join the channel, then tap Check.");
+    if (member === null) {
+      return send(env, chatId, "⚠️ We could not verify your membership right now. Try again in a minute.");
+    }
+
+    if (!member) {
+      return send(env, chatId, "❌ You have not joined yet. Tap the task, join the channel, then tap Check.");
+    }
   }
 
   const claim = await env.DB.prepare(`
@@ -273,7 +323,6 @@ export async function checkTask(env, chatId, user, taskId) {
       VALUES (?, ?, ?, CURRENT_TIMESTAMP)
     `).bind(userId, t.reward, "Task reward: " + t.title),
 
-    // Referral qualification: first verified task qualifies the referred user
     env.DB.prepare(`
       UPDATE referrals SET reward_status = 'qualified', qualified_at = CURRENT_TIMESTAMP
       WHERE referred_id = ? AND reward_status = 'pending'
