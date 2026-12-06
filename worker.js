@@ -51,6 +51,11 @@ async function sendMessage(env, chatId, text, keyboard = null) {
 async function forwardPost(env, chatId, fromChatId, messageId) {
   return telegram(env, "forwardMessage", { chat_id: chatId, from_chat_id: fromChatId, message_id: messageId });
 }
+async function ensureReportsTable(env) {
+  try {
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, reporter_id TEXT, reporter_username TEXT, post_url TEXT, reason TEXT DEFAULT 'Reported post', status TEXT DEFAULT 'pending', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`).run();
+  } catch (e) { console.log("REPORT TABLE ERROR", String(e)); }
+}
 
 // ---------- VIEWS FLOW: FORWARD + 10SEC AUTOMATIC + NEXT / REPORT ----------
 async function getNextViewTask(env, userId) {
@@ -101,7 +106,6 @@ async function startViews(env, chatId, user, ctx) {
       ]
     });
   }
-  // AUTOMATIC AFTER 10 SECONDS
   if (ctx?.waitUntil) {
     ctx.waitUntil((async () => { await sleep(VIEW_WAIT_MS); await creditViewReward(env, chatId, user, task); })());
   } else {
@@ -114,10 +118,29 @@ async function startViews(env, chatId, user, ctx) {
 async function handleViewCallback(env, chatId, user, data, ctx) {
   if (data === "view_next" || data === "earn_views") return startViews(env, chatId, user, ctx);
   if (data.startsWith("view_report_")) {
-    const taskId = data.replace("view_report_", "");
-    const task = await env.DB.prepare(`SELECT * FROM tasks WHERE id = ?`).bind(Number(taskId)).first();
+    const taskId = Number(data.replace("view_report_", ""));
+    const task = await env.DB.prepare(`SELECT * FROM tasks WHERE id = ?`).bind(taskId).first();
+    const postUrl = `https://t.me/${task?.chat_username || ""}/${task?.post_id || ""}`;
+
+    // --- ADMIN REPORT: save to DB for Admin Panel ---
+    await ensureReportsTable(env);
+    const alreadyReported = await env.DB.prepare(`SELECT id FROM reports WHERE task_id = ? AND reporter_id = ?`).bind(taskId, String(user.id)).first();
+    if (alreadyReported) {
+      await sendMessage(env, chatId, "You have already reported this post.", { inline_keyboard: [[{ text: "➡️ Next Post", callback_data: "view_next" }]] });
+      return;
+    }
+    await env.DB.prepare(`INSERT INTO reports (task_id, reporter_id, reporter_username, post_url, reason, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', CURRENT_TIMESTAMP)`).bind(taskId, String(user.id), user.username || "", postUrl, "Reported post").run();
+
+    // Count reports for this task - auto-pause after 3 reports
+    const countRow = await env.DB.prepare(`SELECT COUNT(*) AS total FROM reports WHERE task_id = ? AND status != 'dismissed'`).bind(taskId).first();
+    const reportCount = Number(countRow?.total || 0);
+    if (reportCount >= 3 && task) {
+      await env.DB.prepare(`UPDATE tasks SET status = 'paused' WHERE id = ?`).bind(taskId).run();
+    }
+
+    // Still send Telegram DM to admin
     await sendMessage(env, ADMIN_ID,
-      `🚩 <b>REPORT POST</b>\n\nFrom: @${esc(user.username || "")} (ID: ${user.id})\nTask ID: ${taskId}\nPost: ${esc(task?.title || "")} - https://t.me/${task?.chat_username || ""}/${task?.post_id || ""}\n\nAdmin, take necessary steps.`
+      `🚩 <b>REPORT POST #${reportCount}</b>\n\nFrom: @${esc(user.username || "")} (ID: ${user.id})\nTask ID: ${taskId}\nPost: ${esc(task?.title || "")} - ${postUrl}\nTotal reports for this post: ${reportCount}${reportCount >= 3 ? "\n⚠️ Post auto-paused after 3 reports." : ""}\n\nCheck Admin Panel > Reports.`
     );
     await sendMessage(env, chatId, "Report sent to admin, thank you ✅", { inline_keyboard: [[{ text: "➡️ Next Post", callback_data: "view_next" }]] });
     return;
