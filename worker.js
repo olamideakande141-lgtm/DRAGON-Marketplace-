@@ -1,10 +1,12 @@
 import { handleAdminMessage, handleAdminApi } from "./admin.js";
 import { showEarnMenu, showCategory, checkTask, recordReaction } from "./tasks.js";
 import { runMembershipSweep } from "./membership.js";
+import { handleViewCallback } from "./viewflow.js";
 
 const CHANNEL = "@DRAGONMarketplace";
 const SUPPORT = "https://t.me/dragon_supports_bot";
 const AD_REWARD = 100;
+const AD_ZONE_ID = "12353542";
 
 const SUBSCRIBER_MIN_QTY = 50;
 const QTY_PRESETS = [50, 100, 250, 500, 1000];
@@ -1034,6 +1036,11 @@ async function handleCallback(env, callback, ctx) {
 
   await registerUser(env, user);
 
+  // Views: forward a post, wait silently, then Next / Report (no reward)
+  if (data === "earn_views" || data.startsWith("view_")) {
+    return handleViewCallback(env, chatId, user, data, ctx);
+  }
+
   if (data.startsWith("earn_cat_") || data === "earn_back" || data.startsWith("task_check_")) {
     const blockedUntil = await earnBlockedUntil(env, user.id);
     if (blockedUntil) return sendMessage(env, chatId, earnBlockText(blockedUntil));
@@ -1417,7 +1424,7 @@ async function handleApi(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === "/health") {
@@ -1440,7 +1447,7 @@ export default {
 
       try {
         if (update.message) await handleMessage(env, update.message);
-        if (update.callback_query) await handleCallback(env, update.callback_query);
+        if (update.callback_query) await handleCallback(env, update.callback_query, ctx);
         if (update.message_reaction) await recordReaction(env, update.message_reaction);
       } catch (error) {
         console.log("UPDATE ERROR", String(error && error.stack ? error.stack : error));
