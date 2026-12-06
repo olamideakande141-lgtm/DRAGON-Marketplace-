@@ -58,7 +58,7 @@ async function ensureReportsTable(env) {
   } catch (e) { console.log("TABLE ERROR", String(e)); }
 }
 
-// ---------- VIEWS FLOW: FORWARD ONLY -> 12 SEC SILENT -> REWARD + NEXT / REPORT ----------
+// ---------- VIEWS FLOW: FORWARD ONLY -> 12 SEC SILENT -> REWARD + NEXT ONLY IF TASK EXISTS ----------
 async function getNextViewTask(env, userId) {
   await ensureReportsTable(env);
   const row = await env.DB.prepare(`
@@ -82,6 +82,15 @@ async function creditViewReward(env, chatId, user, task) {
     env.DB.prepare(`INSERT OR IGNORE INTO task_claims (task_id, telegram_id, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)`).bind(task?.id || 0, String(user.id)),
   ]);
   const bal = await getBalance(env, user.id);
+  // FIX: Next button only if another task exists
+  const nextTask = await getNextViewTask(env, user.id);
+  if (!nextTask) {
+    await sendMessage(env, chatId,
+      `You earn +${VIEW_REWARD} DRAGON ✅\nBalance: <b>${fmt(bal?.available)} DRAGON</b>\n\nViewed: ${esc(task?.title || "Post")}\n\nNo more view posts for now. Check later.`,
+      { inline_keyboard: [[{ text: "🚩 Report Post", callback_data: "view_report_" + (task?.id || 0) }]] }
+    );
+    return;
+  }
   await sendMessage(env, chatId,
     `You earn +${VIEW_REWARD} DRAGON ✅\nBalance: <b>${fmt(bal?.available)} DRAGON</b>\n\nViewed: ${esc(task?.title || "Post")}`,
     { inline_keyboard: [
@@ -130,7 +139,9 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
     await ensureReportsTable(env);
     const alreadyReported = await env.DB.prepare(`SELECT id FROM reports WHERE task_id = ? AND reporter_id = ?`).bind(taskId, String(user.id)).first();
     if (alreadyReported) {
-      await sendMessage(env, chatId, "You have already reported this post.", { inline_keyboard: [[{ text: "➡️ Next Post", callback_data: "view_next" }]] });
+      const hasNext2 = await getNextViewTask(env, user.id);
+      const kb2 = hasNext2 ? { inline_keyboard: [[{ text: "➡️ Next Post", callback_data: "view_next" }]] } : null;
+      await sendMessage(env, chatId, "You have already reported this post.", kb2);
       return;
     }
     await env.DB.prepare(`INSERT INTO reports (task_id, reporter_id, reporter_username, post_url, reason, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', CURRENT_TIMESTAMP)`).bind(taskId, String(user.id), user.username || "", postUrl, "Reported post").run();
@@ -142,7 +153,10 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
     await sendMessage(env, ADMIN_ID,
       `🚩 <b>REPORT POST #${reportCount}</b>\n\nFrom: @${esc(user.username || "")} (ID: ${user.id})\nTask ID: ${taskId}\nPost: ${esc(task?.title || "")} - ${postUrl}\nTotal reports for this post: ${reportCount}${reportCount >= 3 ? "\n⚠️ Post auto-paused after 3 reports." : ""}\n\nCheck Admin Panel > Reports.`
     );
-    await sendMessage(env, chatId, "Report sent to admin, thank you ✅", { inline_keyboard: [[{ text: "➡️ Next Post", callback_data: "view_next" }]] });
+    // FIX: Next button in report reply also only if task exists
+    const hasNext = await getNextViewTask(env, user.id);
+    const kb = hasNext ? { inline_keyboard: [[{ text: "➡️ Next Post", callback_data: "view_next" }]] } : null;
+    await sendMessage(env, chatId, hasNext ? "Report sent to admin, thank you ✅" : "Report sent to admin, thank you ✅\n\nNo more view posts for now.", kb);
     return;
   }
   return startViews(env, chatId, user, ctx);
