@@ -54,7 +54,9 @@ async function forwardPost(env, chatId, fromChatId, messageId) {
 async function ensureReportsTable(env) {
   try {
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER, reporter_id TEXT, reporter_username TEXT, post_url TEXT, reason TEXT DEFAULT 'Reported post', status TEXT DEFAULT 'pending', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`).run();
-    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS view_progress (telegram_id TEXT, task_id INTEGER, started_at INTEGER, PRIMARY KEY (telegram_id, task_id))`).run();
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS view_progress (telegram_id TEXT, task_id INTEGER, started_at INTEGER, token TEXT, PRIMARY KEY (telegram_id, task_id))`).run();
+    // Migrate old table that has no token column
+    try { await env.DB.prepare(`ALTER TABLE view_progress ADD COLUMN token TEXT`).run(); } catch {}
   } catch (e) { console.log("TABLE ERROR", String(e)); }
 }
 
@@ -71,9 +73,12 @@ async function getNextViewTask(env, userId) {
   return row || null;
 }
 
-async function creditViewReward(env, chatId, user, task) {
-  const already = await env.DB.prepare(`SELECT id FROM task_claims WHERE task_id = ? AND telegram_id = ?`).bind(task?.id || 0, String(user.id)).first();
+async function creditViewReward(env, chatId, user, task, token) {
+  // STOP FIX: if this is an old timer, stop. Do not continue.
+  const prog = await env.DB.prepare(`SELECT token FROM view_progress WHERE telegram_id = ? AND task_id = ?`).bind(String(user.id), task?.id || 0).first();
+  if (!prog || prog.token !== token) return;
   await env.DB.prepare(`DELETE FROM view_progress WHERE telegram_id = ? AND task_id = ?`).bind(String(user.id), task?.id || 0).run();
+  const already = await env.DB.prepare(`SELECT id FROM task_claims WHERE task_id = ? AND telegram_id = ?`).bind(task?.id || 0, String(user.id)).first();
   if (already) return;
   await env.DB.batch([
     env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(String(user.id)),
@@ -82,7 +87,6 @@ async function creditViewReward(env, chatId, user, task) {
     env.DB.prepare(`INSERT OR IGNORE INTO task_claims (task_id, telegram_id, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)`).bind(task?.id || 0, String(user.id)),
   ]);
   const bal = await getBalance(env, user.id);
-  // FIX: Next button only if another task exists
   const nextTask = await getNextViewTask(env, user.id);
   if (!nextTask) {
     await sendMessage(env, chatId,
@@ -111,8 +115,9 @@ async function startViews(env, chatId, user, ctx) {
   const fromChat = task.chat_username ? "@" + task.chat_username : CHANNEL;
   const msgId = Number(task.post_id);
   if (!msgId) return sendMessage(env, chatId, "This view task has no post. Tap Next.");
+  const token = Math.random().toString(36).slice(2) + Date.now().toString(36);
   try {
-    await env.DB.prepare(`INSERT INTO view_progress (telegram_id, task_id, started_at) VALUES (?, ?, ?)`).bind(String(user.id), task.id, Math.floor(Date.now()/1000)).run();
+    await env.DB.prepare(`INSERT INTO view_progress (telegram_id, task_id, started_at, token) VALUES (?, ?, ?, ?)`).bind(String(user.id), task.id, Math.floor(Date.now()/1000), token).run();
   } catch { return sendMessage(env, chatId, "Please wait, your current view is still counting."); }
   const forwarded = await forwardPost(env, chatId, fromChat, msgId);
   if (!forwarded.ok) {
@@ -122,10 +127,10 @@ async function startViews(env, chatId, user, ctx) {
   }
   // 12 SECONDS SILENT - no message, no buttons here
   if (ctx?.waitUntil) {
-    ctx.waitUntil((async () => { await sleep(VIEW_WAIT_MS); await creditViewReward(env, chatId, user, task); })());
+    ctx.waitUntil((async () => { await sleep(VIEW_WAIT_MS); await creditViewReward(env, chatId, user, task, token); })());
   } else {
     await sleep(VIEW_WAIT_MS);
-    await creditViewReward(env, chatId, user, task);
+    await creditViewReward(env, chatId, user, task, token);
   }
   return;
 }
@@ -153,7 +158,6 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
     await sendMessage(env, ADMIN_ID,
       `🚩 <b>REPORT POST #${reportCount}</b>\n\nFrom: @${esc(user.username || "")} (ID: ${user.id})\nTask ID: ${taskId}\nPost: ${esc(task?.title || "")} - ${postUrl}\nTotal reports for this post: ${reportCount}${reportCount >= 3 ? "\n⚠️ Post auto-paused after 3 reports." : ""}\n\nCheck Admin Panel > Reports.`
     );
-    // FIX: Next button in report reply also only if task exists
     const hasNext = await getNextViewTask(env, user.id);
     const kb = hasNext ? { inline_keyboard: [[{ text: "➡️ Next Post", callback_data: "view_next" }]] } : null;
     await sendMessage(env, chatId, hasNext ? "Report sent to admin, thank you ✅" : "Report sent to admin, thank you ✅\n\nNo more view posts for now.", kb);
