@@ -27,25 +27,17 @@ CREATE TABLE IF NOT EXISTS ledger (
     FOREIGN KEY (telegram_id) REFERENCES users(telegram_id)
 );
 
--- TADS ad events (replaces Monetag)
+-- Ad events (Adsgram / pluggable provider — see ads.js)
 CREATE TABLE IF NOT EXISTS ad_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL UNIQUE,
     telegram_id TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending_verification',
+    provider TEXT NOT NULL DEFAULT 'adsgram',
+    client_ok INTEGER NOT NULL DEFAULT 0,
+    provider_ok INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending | rewarded | test_rewarded
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    verified_at TEXT,
     FOREIGN KEY (telegram_id) REFERENCES users(telegram_id)
-);
-
-CREATE TABLE IF NOT EXISTS provider_callbacks (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    provider TEXT NOT NULL,
-    event_id TEXT NOT NULL UNIQUE,
-    telegram_id TEXT,
-    payload TEXT,
-    status TEXT NOT NULL DEFAULT 'received',
-    received_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS referrals (
@@ -96,15 +88,16 @@ CREATE TABLE IF NOT EXISTS campaign_reserves (
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+-- NOTE: message_id replaces the old post_id column
 CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     chat_username TEXT,
     reward INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',
-    kind TEXT NOT NULL DEFAULT 'join',
+    kind TEXT NOT NULL DEFAULT 'join',       -- join | reaction | view | bot_start | miniapp_action
     campaign_id INTEGER,
-    post_id TEXT,
+    message_id INTEGER,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -117,6 +110,7 @@ CREATE TABLE IF NOT EXISTS task_claims (
     UNIQUE(task_id, telegram_id)
 );
 
+-- promo drafts (with proofs column for bot / miniapp reference screenshots)
 CREATE TABLE IF NOT EXISTS promo_drafts (
     telegram_id TEXT PRIMARY KEY,
     step TEXT,
@@ -124,6 +118,7 @@ CREATE TABLE IF NOT EXISTS promo_drafts (
     destination TEXT,
     description TEXT,
     quantity INTEGER,
+    proofs TEXT DEFAULT '[]',
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -150,7 +145,14 @@ CREATE TABLE IF NOT EXISTS reaction_events (
     UNIQUE(chat_username, message_id, telegram_id)
 );
 
--- VERIFIED VIEWS: one claim per user per post
+-- VIEWS (replaces view_tasks + view_attempts)
+CREATE TABLE IF NOT EXISTS view_attempts (
+    telegram_id TEXT NOT NULL,
+    task_id INTEGER NOT NULL,
+    started_at INTEGER NOT NULL,
+    PRIMARY KEY (telegram_id, task_id)
+);
+
 CREATE TABLE IF NOT EXISTS view_claims (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id INTEGER NOT NULL,
@@ -173,9 +175,67 @@ CREATE TABLE IF NOT EXISTS admin_audit_logs (
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+-- ============================================================
+-- Bot / Mini App proof workflow (NEW — required by verify.js)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS task_proofs (
+    task_id INTEGER PRIMARY KEY,
+    advertiser_id TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    reference_screenshots TEXT NOT NULL,          -- JSON array of Telegram file_ids
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS task_submissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    campaign_id INTEGER NOT NULL,
+    telegram_id TEXT NOT NULL,
+    proof_file_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',       -- pending | credited | rejected
+    admin_note TEXT,
+    submitted_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    review_due_at INTEGER NOT NULL,
+    reviewed_at TEXT,
+    UNIQUE(task_id, telegram_id)
+);
+
+CREATE TABLE IF NOT EXISTS task_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    reporter_id TEXT NOT NULL,
+    reason TEXT,
+    status TEXT NOT NULL DEFAULT 'draft',         -- draft | open | resolved
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS user_report_drafts (
+    telegram_id TEXT PRIMARY KEY,
+    task_id INTEGER NOT NULL,
+    step TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS proof_upload_drafts (
+    telegram_id TEXT PRIMARY KEY,
+    task_id INTEGER NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS admin_reject_drafts (
+    telegram_id TEXT PRIMARY KEY,
+    submission_id INTEGER NOT NULL
+);
+
+-- ============================================================
+-- Indexes
+-- ============================================================
+
 CREATE INDEX IF NOT EXISTS idx_ledger_user ON ledger(telegram_id);
 CREATE INDEX IF NOT EXISTS idx_ad_events_user ON ad_events(telegram_id);
 CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_campaign ON tasks(campaign_id);
 CREATE INDEX IF NOT EXISTS idx_claims_user ON task_claims(telegram_id);
 CREATE INDEX IF NOT EXISTS idx_view_claims_user ON view_claims(telegram_id);
+CREATE INDEX IF NOT EXISTS idx_sub_pending ON task_submissions(status, review_due_at);
+CREATE INDEX IF NOT EXISTS idx_reports_status ON task_reports(status);
