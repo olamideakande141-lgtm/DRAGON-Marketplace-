@@ -1,8 +1,14 @@
 const OWNER_ID = "8323896060";
+const HOLD_SECONDS = 12 * 3600;
 
-// No limit for admin credits - owner can credit/debit any amount in one action.
+// ---------- Helpers ----------
 
 const bad = message => Response.json({ error: message }, { status: 400 });
+
+const esc = v => String(v ?? "")
+  .replace(/&/g, "&amp;")
+  .replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;");
 
 async function verifyWebApp(initData, botToken) {
   if (!initData || !botToken) return null;
@@ -67,28 +73,10 @@ async function tgCall(env, method, data) {
   return result;
 }
 
-export async function handleAdminMessage(env, message) {
-  const chatId = message.chat.id;
-  const fromId = String(message.from.id);
-
-  if (fromId !== OWNER_ID) {
-    console.log("ADMIN COMMAND DENIED", fromId);
-    return tgCall(env, "sendMessage", {
-      chat_id: chatId,
-      text: "⛔ Access denied. This administration panel is restricted to the platform owner."
-    });
-  }
-
-  return tgCall(env, "sendMessage", {
-    chat_id: chatId,
-    text: "🛡 <b>DRAGON ADMIN CONTROL CENTER</b>\n\nTap below to open the owner panel.",
-    parse_mode: "HTML",
-    reply_markup: {
-      inline_keyboard: [[
-        { text: "🛡 Open Admin Panel", web_app: { url: `${env.PUBLIC_BASE_URL}/admin.html` } }
-      ]]
-    }
-  });
+function send(env, chatId, text, keyboard = null) {
+  const data = { chat_id: chatId, text, parse_mode: "HTML" };
+  if (keyboard) data.reply_markup = keyboard;
+  return tgCall(env, "sendMessage", data);
 }
 
 async function requireOwner(request, env) {
@@ -133,8 +121,391 @@ async function scalar(env, sql, ...binds) {
   }
 }
 
+// ---------- Submissions: approve / reject ----------
+
+// Approves one submission. Returns { ok, code?, reward?, userId? }.
+// Sends user a notification always; sends admin confirmation only if adminChatId is set.
+async function approveSubmission(env, submissionId, { adminChatId = null, reason = "" } = {}) {
+  const row = await env.DB.prepare(`
+    SELECT s.id, s.task_id, s.telegram_id, s.status,
+           t.reward, t.title, t.campaign_id,
+           c.status AS campaign_status, c.advertiser_id
+    FROM task_submissions s
+    JOIN tasks t ON t.id = s.task_id
+    JOIN campaigns c ON c.id = t.campaign_id
+    WHERE s.id = ?
+  `).bind(submissionId).first();
+
+  if (!row) return { ok: false, code: "not_found" };
+  if (row.status !== "pending") return { ok: false, code: "already_reviewed" };
+
+  if (row.campaign_status !== "active") {
+    await env.DB.prepare(`
+      UPDATE task_submissions
+      SET status = 'rejected', admin_note = 'Campaign no longer active', reviewed_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND status = 'pending'
+    `).bind(submissionId).run();
+    if (adminChatId) await send(env, adminChatId, `⚠️ Submission #${submissionId} rejected automatically — campaign is not active.`);
+    return { ok: false, code: "campaign_inactive" };
+  }
+
+  const claim = await env.DB.prepare(`
+    UPDATE task_submissions SET status = 'credited', reviewed_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND status = 'pending'
+  `).bind(submissionId).run();
+
+  if (!claim.meta || claim.meta.changes !== 1) return { ok: false, code: "already_reviewed" };
+
+  const uid = String(row.telegram_id);
+  const reward = Number(row.reward);
+
+  const spend = await env.DB.prepare(`
+    UPDATE campaign_reserves SET spent = spent + ?
+    WHERE campaign_id = ? AND status = 'active' AND spent + ? <= reserved
+  `).bind(reward, row.campaign_id, reward).run();
+
+  if (!spend.meta || spend.meta.changes !== 1) {
+    await env.DB.prepare(`
+      UPDATE task_submissions
+      SET status = 'rejected', admin_note = 'Campaign funds exhausted', reviewed_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).bind(submissionId).run();
+    if (adminChatId) await send(env, adminChatId, `⚠️ Submission #${submissionId} rejected — campaign funds exhausted.`);
+    return { ok: false, code: "no_funds" };
+  }
+
+  const after = await env.DB.prepare(`
+    SELECT reserved, spent FROM campaign_reserves WHERE campaign_id = ?
+  `).bind(row.campaign_id).first();
+  const finished = after && after.spent >= after.reserved;
+
+  const steps = [
+    env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(uid),
+    env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(reward, uid),
+    env.DB.prepare(`
+      UPDATE balances SET reserved = reserved - ? WHERE telegram_id = ?
+    `).bind(reward, String(row.advertiser_id)),
+    env.DB.prepare(`
+      INSERT INTO ledger (telegram_id, amount, description, created_at)
+      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    `).bind(uid, reward, "Task reward: " + row.title),
+    env.DB.prepare(`
+      UPDATE referrals SET reward_status = 'qualified', qualified_at = CURRENT_TIMESTAMP
+      WHERE referred_id = ? AND reward_status = 'pending'
+    `).bind(uid)
+  ];
+
+  if (finished) {
+    steps.push(
+      env.DB.prepare(`UPDATE campaign_reserves SET status = 'completed' WHERE campaign_id = ?`).bind(row.campaign_id),
+      env.DB.prepare(`UPDATE campaigns SET status = 'completed' WHERE id = ?`).bind(row.campaign_id),
+      env.DB.prepare(`UPDATE tasks SET status = 'completed' WHERE campaign_id = ?`).bind(row.campaign_id)
+    );
+  }
+
+  await env.DB.batch(steps);
+
+  await send(
+    env,
+    uid,
+    `✅ Your proof for task #${row.task_id} was approved.\n+${reward.toLocaleString()} DRAGON credited to your balance.`
+  );
+
+  if (adminChatId) {
+    await send(env, adminChatId, `✅ Submission #${submissionId} approved. +${reward.toLocaleString()} DRAGON to user ${uid}.`);
+  }
+
+  return { ok: true, reward, userId: uid };
+}
+
+async function rejectSubmission(env, submissionId, reason, { adminChatId = null } = {}) {
+  const claim = await env.DB.prepare(`
+    UPDATE task_submissions
+    SET status = 'rejected', admin_note = ?, reviewed_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND status = 'pending'
+  `).bind(reason, submissionId).run();
+
+  if (!claim.meta || claim.meta.changes !== 1) {
+    if (adminChatId) await send(env, adminChatId, `Submission #${submissionId} was already reviewed.`);
+    return { ok: false, code: "already_reviewed" };
+  }
+
+  const row = await env.DB.prepare(`
+    SELECT telegram_id, task_id FROM task_submissions WHERE id = ?
+  `).bind(submissionId).first();
+
+  if (row) {
+    await send(
+      env,
+      String(row.telegram_id),
+      `❌ Your submission for task #${row.task_id} was rejected.\n\n<b>Reason:</b> ${esc(reason)}\n\nNo reward was paid.`
+    );
+  }
+
+  if (adminChatId) {
+    await send(env, adminChatId, `❌ Submission #${submissionId} rejected.`);
+  }
+
+  return { ok: true };
+}
+
+// Runs on the hourly cron. Auto-approves anything past its 12-hour review_due_at
+// that the admin has not already rejected. Users are notified; admin is not spammed.
+export async function sweepExpiredSubmissions(env) {
+  const now = Math.floor(Date.now() / 1000);
+  const rows = await env.DB.prepare(`
+    SELECT id FROM task_submissions
+    WHERE status = 'pending' AND review_due_at <= ?
+    ORDER BY id ASC
+    LIMIT 50
+  `).bind(now).all();
+
+  let approved = 0;
+  for (const r of rows.results || []) {
+    try {
+      const res = await approveSubmission(env, r.id);
+      if (res.ok) approved++;
+    } catch (err) {
+      console.log("SWEEP APPROVE FAILED", r.id, String(err));
+    }
+  }
+  if (approved) console.log("SWEEP AUTO-APPROVED", approved);
+}
+
+// ---------- Reports: pause / dismiss ----------
+
+async function pauseTaskFromReport(env, chatId, reportId) {
+  const report = await env.DB.prepare(`
+    SELECT r.id, r.task_id, r.reporter_id,
+           t.campaign_id, t.title, c.advertiser_id
+    FROM task_reports r
+    JOIN tasks t ON t.id = r.task_id
+    JOIN campaigns c ON c.id = t.campaign_id
+    WHERE r.id = ? AND r.status = 'open'
+  `).bind(reportId).first();
+
+  if (!report) return send(env, chatId, "Report not found or already resolved.");
+
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE tasks SET status = 'paused' WHERE id = ?`).bind(report.task_id),
+    env.DB.prepare(`UPDATE campaigns SET status = 'paused' WHERE id = ? AND status = 'active'`).bind(report.campaign_id),
+    env.DB.prepare(`UPDATE task_reports SET status = 'resolved' WHERE id = ?`).bind(report.id)
+  ]);
+
+  await writeAudit(env, OWNER_ID, "report_pause_task", report.task_id, "active", "paused", "Report #" + report.id);
+
+  if (report.advertiser_id) {
+    await send(
+      env,
+      String(report.advertiser_id),
+      `⚠️ Your campaign #${report.campaign_id} has been paused for a compliance review.\n\nContact support for details.`
+    );
+  }
+
+  return send(
+    env,
+    chatId,
+    `🚫 Task #${report.task_id} and campaign #${report.campaign_id} paused. Advertiser notified.`
+  );
+}
+
+async function dismissReport(env, chatId, reportId) {
+  const r = await env.DB.prepare(`
+    UPDATE task_reports SET status = 'resolved' WHERE id = ? AND status = 'open'
+  `).bind(reportId).run();
+
+  if (!r.meta || r.meta.changes !== 1) {
+    return send(env, chatId, "Report not found or already resolved.");
+  }
+
+  await writeAudit(env, OWNER_ID, "report_dismiss", reportId, "open", "resolved", "Dismissed by owner");
+
+  return send(env, chatId, `🗑 Report #${reportId} dismissed.`);
+}
+
+// ---------- Bot-side queues ----------
+
+async function showPendingSubmissions(env, chatId) {
+  const rows = await env.DB.prepare(`
+    SELECT id, task_id, telegram_id, proof_file_id, submitted_at, review_due_at
+    FROM task_submissions
+    WHERE status = 'pending'
+    ORDER BY id ASC
+    LIMIT 10
+  `).all();
+
+  const list = rows.results || [];
+  if (!list.length) return send(env, chatId, "✅ No pending submissions.");
+
+  for (const s of list) {
+    const now = Math.floor(Date.now() / 1000);
+    const dueIn = Math.max(0, Number(s.review_due_at) - now);
+    const h = Math.floor(dueIn / 3600);
+    const m = Math.floor((dueIn % 3600) / 60);
+
+    await tgCall(env, "sendPhoto", {
+      chat_id: chatId,
+      photo: s.proof_file_id,
+      caption: `📥 Submission #${s.id}\nTask #${s.task_id} · User ${s.telegram_id}\nAuto-credit in ${h}h ${m}m if not rejected.`
+    });
+
+    await send(env, chatId, "Approve or reject?", {
+      inline_keyboard: [[
+        { text: "✅ Approve", callback_data: `adm_verify_approve_${s.id}` },
+        { text: "❌ Reject", callback_data: `adm_verify_reject_${s.id}` }
+      ]]
+    });
+  }
+}
+
+async function showOpenReports(env, chatId) {
+  const rows = await env.DB.prepare(`
+    SELECT r.id, r.task_id, r.reporter_id, r.reason, r.created_at, t.title
+    FROM task_reports r
+    JOIN tasks t ON t.id = r.task_id
+    WHERE r.status = 'open'
+    ORDER BY r.id ASC
+    LIMIT 20
+  `).all();
+
+  const list = rows.results || [];
+  if (!list.length) return send(env, chatId, "✅ No open reports.");
+
+  for (const r of list) {
+    await send(
+      env,
+      chatId,
+      `🚩 <b>Report #${r.id}</b>\nTask #${r.task_id} · ${esc(r.title)}\nReporter: <code>${r.reporter_id}</code>\nFiled: ${r.created_at}\n\n${esc(r.reason || "(no reason given)")}`,
+      {
+        inline_keyboard: [
+          [{ text: "🚫 Pause Task & Campaign", callback_data: `adm_report_pause_${r.id}` }],
+          [{ text: "🗑 Dismiss Report", callback_data: `adm_report_dismiss_${r.id}` }]
+        ]
+      }
+    );
+  }
+}
+
+// ---------- Owner commands (messages) ----------
+// Returns true if handled, false otherwise. index.js must check the return value.
+
+export async function handleAdminMessage(env, message) {
+  const fromId = String(message.from.id);
+  if (fromId !== OWNER_ID) return false;
+
+  const chatId = message.chat.id;
+  const text = (message.text || "").trim();
+
+  // A reject reason is pending for this admin — capture it now.
+  const rejectDraft = await env.DB.prepare(`
+    SELECT submission_id FROM admin_reject_drafts WHERE telegram_id = ?
+  `).bind(OWNER_ID).first();
+
+  if (rejectDraft) {
+    if (text === "/cancel") {
+      await env.DB.prepare(`DELETE FROM admin_reject_drafts WHERE telegram_id = ?`).bind(OWNER_ID).run();
+      await send(env, chatId, "Rejection cancelled.");
+      return true;
+    }
+
+    await env.DB.prepare(`DELETE FROM admin_reject_drafts WHERE telegram_id = ?`).bind(OWNER_ID).run();
+
+    if (text.length < 3) {
+      await send(env, chatId, "❌ Reason too short. Submission left pending. Try again from /pending.");
+      return true;
+    }
+
+    await rejectSubmission(env, rejectDraft.submission_id, text, { adminChatId: chatId });
+    return true;
+  }
+
+  if (text === "/admin") {
+    await send(
+      env,
+      chatId,
+      "🛡 <b>DRAGON ADMIN CONTROL CENTER</b>\n\n" +
+      "<b>Commands:</b>\n" +
+      "/admin — open panel\n" +
+      "/pending — review task proofs\n" +
+      "/reports — open task reports\n" +
+      "/sweep — run auto-approve sweep\n" +
+      "/cancel — abort current prompt",
+      {
+        inline_keyboard: [[
+          { text: "🛡 Open Admin Panel", web_app: { url: `${env.PUBLIC_BASE_URL}/admin.html` } }
+        ]]
+      }
+    );
+    return true;
+  }
+
+  if (text === "/pending") {
+    await showPendingSubmissions(env, chatId);
+    return true;
+  }
+
+  if (text === "/reports") {
+    await showOpenReports(env, chatId);
+    return true;
+  }
+
+  if (text === "/sweep") {
+    await send(env, chatId, "⏳ Running sweep...");
+    await sweepExpiredSubmissions(env);
+    await send(env, chatId, "✅ Sweep complete.");
+    return true;
+  }
+
+  return false;
+}
+
+// ---------- Owner commands (callbacks) ----------
+// Returns true if handled. index.js must check the return value.
+
+export async function handleAdminCallback(env, chatId, user, data) {
+  if (String(user.id) !== OWNER_ID) return false;
+
+  if (data.startsWith("adm_verify_open_")) {
+    const taskId = Number(data.replace("adm_verify_open_", ""));
+    await showPendingSubmissions(env, chatId); // show full queue; simple and safe
+    return true;
+  }
+
+  if (data.startsWith("adm_verify_approve_")) {
+    const id = Number(data.replace("adm_verify_approve_", ""));
+    await approveSubmission(env, id, { adminChatId: chatId });
+    return true;
+  }
+
+  if (data.startsWith("adm_verify_reject_")) {
+    const id = Number(data.replace("adm_verify_reject_", ""));
+    await env.DB.prepare(`
+      INSERT OR REPLACE INTO admin_reject_drafts (telegram_id, submission_id) VALUES (?, ?)
+    `).bind(OWNER_ID, id).run();
+    await send(
+      env,
+      chatId,
+      `Send the rejection reason for submission #${id}. It will be shown to the user.\n\nOr send /cancel to abort.`
+    );
+    return true;
+  }
+
+  if (data.startsWith("adm_report_pause_")) {
+    await pauseTaskFromReport(env, chatId, Number(data.replace("adm_report_pause_", "")));
+    return true;
+  }
+
+  if (data.startsWith("adm_report_dismiss_")) {
+    await dismissReport(env, chatId, Number(data.replace("adm_report_dismiss_", "")));
+    return true;
+  }
+
+  return false;
+}
+
+// ---------- Web API handlers ----------
+
 async function overview(env) {
-  const providerCallbacks = await scalar(env, "SELECT COUNT(*) FROM provider_callbacks");
   return Response.json({
     totalUsers: await scalar(env, "SELECT COUNT(*) FROM users"),
     activeUsers: await scalar(env, "SELECT COUNT(*) FROM users WHERE status = 'active'"),
@@ -146,8 +517,8 @@ async function overview(env) {
     pendingCampaigns: await scalar(env, "SELECT COUNT(*) FROM campaigns WHERE status = 'pending_validation'"),
     adCompletions: await scalar(env, "SELECT COUNT(*) FROM ad_events WHERE status IN ('test_rewarded', 'rewarded')"),
     referrals: await scalar(env, "SELECT COUNT(*) FROM referrals"),
-    providerCallbacks,
-    monetagCallbacks: providerCallbacks
+    pendingSubmissions: await scalar(env, "SELECT COUNT(*) FROM task_submissions WHERE status = 'pending'"),
+    openReports: await scalar(env, "SELECT COUNT(*) FROM task_reports WHERE status = 'open'")
   });
 }
 
@@ -223,7 +594,6 @@ async function setStatus(request, env, adminId) {
   return Response.json({ ok: true, status: next });
 }
 
-// Owner credit or debit. No limit. Every action needs a reason, and is written to the ledger and audit log.
 async function adjustBalance(request, env, adminId) {
   const body = await request.json();
   const id = String(body.id || "").trim();
@@ -255,7 +625,6 @@ async function adjustBalance(request, env, adminId) {
 
   if (next < 0) return bad("This debit would make the balance negative.");
 
-  // The WHERE clause keeps the balance from going negative if two requests run at once
   const update = await env.DB.prepare(`
     UPDATE balances SET available = available + ?
     WHERE telegram_id = ? AND available + ? >= 0
@@ -293,6 +662,38 @@ async function listAudit(env) {
   return Response.json({ results: rows.results || [] });
 }
 
+async function listSubmissions(env, status) {
+  const where = status === "all" ? "" : "WHERE s.status = ?";
+  const binds = status === "all" ? [] : [status];
+
+  const stmt = env.DB.prepare(`
+    SELECT s.id, s.task_id, s.telegram_id, s.status, s.admin_note,
+           s.proof_file_id, s.submitted_at, s.review_due_at, s.reviewed_at,
+           t.title, t.reward
+    FROM task_submissions s
+    JOIN tasks t ON t.id = s.task_id
+    ${where}
+    ORDER BY s.id DESC LIMIT 100
+  `);
+  const rows = await (binds.length ? stmt.bind(...binds) : stmt).all();
+  return Response.json({ results: rows.results || [] });
+}
+
+async function listReports(env, status) {
+  const s = status || "open";
+  const rows = await env.DB.prepare(`
+    SELECT r.id, r.task_id, r.reporter_id, r.reason, r.status, r.created_at,
+           t.title, t.campaign_id
+    FROM task_reports r
+    JOIN tasks t ON t.id = r.task_id
+    WHERE r.status = ?
+    ORDER BY r.id DESC LIMIT 100
+  `).bind(s).all();
+  return Response.json({ results: rows.results || [] });
+}
+
+// ---------- Router ----------
+
 export async function handleAdminApi(request, env) {
   const auth = await requireOwner(request, env);
   if (auth.response) return auth.response;
@@ -317,6 +718,45 @@ export async function handleAdminApi(request, env) {
     }
     if (path === "/admin-api/campaigns" && request.method === "GET") return listCampaigns(env);
     if (path === "/admin-api/audit" && request.method === "GET") return listAudit(env);
+
+    // ---- New endpoints for the 12-hour review + reports queue ----
+    if (path === "/admin-api/submissions" && request.method === "GET") {
+      return listSubmissions(env, url.searchParams.get("status") || "pending");
+    }
+    if (path === "/admin-api/submissions/approve" && request.method === "POST") {
+      const body = await request.json();
+      const id = Number(body.id);
+      if (!id) return bad("Invalid submission id.");
+      const result = await approveSubmission(env, id);
+      await writeAudit(env, adminId, "submission_approve", id, "pending", result.ok ? "credited" : result.code, "");
+      return Response.json({ ok: result.ok, ...result });
+    }
+    if (path === "/admin-api/submissions/reject" && request.method === "POST") {
+      const body = await request.json();
+      const id = Number(body.id);
+      const reason = String(body.reason || "").trim();
+      if (!id || reason.length < 3) return bad("Invalid id or reason.");
+      const result = await rejectSubmission(env, id, reason);
+      await writeAudit(env, adminId, "submission_reject", id, "pending", "rejected", reason);
+      return Response.json({ ok: result.ok, ...result });
+    }
+    if (path === "/admin-api/reports" && request.method === "GET") {
+      return listReports(env, url.searchParams.get("status") || "open");
+    }
+    if (path === "/admin-api/reports/pause" && request.method === "POST") {
+      const body = await request.json();
+      const id = Number(body.id);
+      if (!id) return bad("Invalid report id.");
+      await pauseTaskFromReport(env, OWNER_ID, id);
+      return Response.json({ ok: true });
+    }
+    if (path === "/admin-api/reports/dismiss" && request.method === "POST") {
+      const body = await request.json();
+      const id = Number(body.id);
+      if (!id) return bad("Invalid report id.");
+      await dismissReport(env, OWNER_ID, id);
+      return Response.json({ ok: true });
+    }
 
     return Response.json({ error: "Not found" }, { status: 404 });
   } catch (err) {
