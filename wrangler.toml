@@ -1,28 +1,20 @@
-name = "royal-cherry-04c7dragonmarketplace"
-main = "worker.js"
-compatibility_date = "2026-11-26"
+# 1. Confirm files are all in place next to worker.js
+ls worker.js admin.js tasks.js views.js ads.js verify.js membership.js broadcast.js
+ls public/ads.html public/admin.html
 
-[assets]
-directory = "./public"
-binding = "ASSETS"
+# 2. Confirm the merged code is actually in worker.js
+head -5 worker.js
+# should show: import { handleAdminMessage, handleAdminApi, handleAdminCallback, ...
 
-[[d1_databases]]
-binding = "DB"
-database_name = "dragon-marketplace"
-database_id = "cbf065f7-1683-446d-a789-fb8c754a1286"
+# 3. Apply the new DB tables
+wrangler d1 execute dragon-marketplace --remote --file=schema.sql
+#    (schema.sql must include the migration I gave you — task_proofs, task_submissions,
+#     task_reports, user_report_drafts, proof_upload_drafts, admin_reject_drafts,
+#     ALTER TABLE promo_drafts ADD COLUMN proofs TEXT DEFAULT '[]')
 
-[observability.logs]
-enabled = true
-invocation_logs = true
-persist = true
+# 4. Deploy
+wrangler deploy
 
-[triggers]
-crons = ["0 * * * *"]
-
-[vars]
-BOT_USERNAME = "dragon_promotion_bot"
-PUBLIC_BASE_URL = "https://royal-cherry-04c7dragonmarketplace.olamideakande141.workers.dev"
-ADS_TEST_MODE = "true"
-BTC_ADDRESS = "bc1q5tueekneell0twuaavs9gsacmehtr002g060m2"
-USDT_TRC20_ADDRESS = "TBTz7KMsaJExn6yb6rXyzFPSdzuwaoLN6h"
-USDT_BEP20_ADDRESS = "0x5eD3cA649EEA0832B3Ed22B3342Db6076071dFEe"
+# 5. Verify
+curl https://royal-cherry-04c7dragonmarketplace.olamideakande141.workers.dev/health
+# {"status":"online","app":"DRAGON Marketplace"}
