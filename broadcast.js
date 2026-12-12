@@ -1,22 +1,17 @@
-// Admin broadcast: the owner picks all chats or selected chats, writes a message, and the bot posts it.
-// Only chats where the bot has posting rights are used. Failed chats are marked and skipped.
-
 const OWNER_ID = "8323896060";
-const PAUSE_MS = 1200;
+const PAUSE_MS = 100; // 10 messages/sec to avoid Telegram bans
+
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const esc = v => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 async function tg(env, method, data) {
   const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data)
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data)
   });
-  const result = await r.json();
-  if (!result.ok) console.log("BROADCAST ERROR", method, JSON.stringify(result));
-  return result;
+  return r.json();
 }
 
-// Called from worker.js when the bot is added, removed, or promoted in a chat
+// Called from webhook when bot is added/removed from chats
 export async function recordChatMember(env, update) {
   const chat = update.chat;
   if (!chat) return;
@@ -39,103 +34,169 @@ export async function recordChatMember(env, update) {
   `).bind(String(chat.id), chat.type || "", chat.title || "", chat.username || "", canPost).run();
 }
 
+// 1. Start the broadcast menu
 export async function showBroadcastMenu(env, chatId) {
-  const rows = await env.DB.prepare(`
-    SELECT chat_id, title, can_post FROM bot_chats ORDER BY title
-  `).all();
-  const list = rows.results || [];
-  const postable = list.filter(c => c.can_post === 1).length;
-  const lines = list.slice(0, 30).map(c => `${c.can_post ? "✅" : "⛔"} ${c.title || c.chat_id}`);
+  await env.DB.prepare(`DELETE FROM broadcast_drafts WHERE telegram_id = ?`).bind(OWNER_ID).run();
+  await env.DB.prepare(`INSERT INTO broadcast_drafts (telegram_id, step) VALUES (?, 'target')`).bind(OWNER_ID).run();
 
   return tg(env, "sendMessage", {
     chat_id: chatId,
     parse_mode: "HTML",
-    text: `📣 <b>Broadcast</b>\n\nChats known: ${list.length}\nCan post: ${postable}\n\n${lines.join("\n") || "No chats recorded yet."}`,
+    text: "📣 <b>Broadcast System</b>\n\nWhere do you want to send this message?",
     reply_markup: {
       inline_keyboard: [
-        [{ text: "📣 Send to ALL chats", callback_data: "bc_all" }],
-        [{ text: "🎯 Send to SELECTED chats", callback_data: "bc_pick" }],
+        [{ text: "👥 All Bot Users", callback_data: "bc_target_users" }],
+        [{ text: "📢 All Channels/Groups", callback_data: "bc_target_chats" }],
+        [{ text: "🎯 Specific Channel/Group", callback_data: "bc_target_specific_chat" }],
         [{ text: "✖️ Cancel", callback_data: "bc_cancel" }]
       ]
     }
   });
 }
 
-// Stores a pending broadcast in the admin's draft so the next text message becomes the content
-export async function startBroadcast(env, chatId, mode) {
-  await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS broadcast_drafts (
-      telegram_id TEXT PRIMARY KEY, mode TEXT, step TEXT, text TEXT, button_text TEXT, button_url TEXT
-    )
-  `).run();
-  await env.DB.prepare(`
-    INSERT OR REPLACE INTO broadcast_drafts (telegram_id, mode, step) VALUES (?, ?, 'text')
-  `).bind(OWNER_ID, mode).run();
-  return tg(env, "sendMessage", {
-    chat_id: chatId,
-    text: "Send the message text now (up to 1000 characters).\n\nTo add a link button, send the text, then on the next line send a button in this format:\nButton | https://example.com"
-  });
-}
-
-export async function handleBroadcastText(env, chatId, text) {
+// 2. Handle Target Selection
+export async function handleBroadcastCallback(env, chatId, data) {
   const draft = await env.DB.prepare(`SELECT * FROM broadcast_drafts WHERE telegram_id = ?`).bind(OWNER_ID).first();
   if (!draft) return false;
 
-  if (draft.step === "text") {
-    const lines = text.split("\n");
-    let button = null;
-    const last = lines[lines.length - 1].split("|").map(s => s.trim());
-    if (lines.length > 1 && last.length === 2 && /^https:\/\//.test(last[1])) {
-      button = { text: last[0], url: last[1] };
-      lines.pop();
-    }
-    const body = lines.join("\n").trim();
-    if (!body || body.length > 1000) {
-      await tg(env, "sendMessage", { chat_id: chatId, text: "Message must be 1 to 1000 characters. Send it again." });
-      return true;
-    }
-    await env.DB.prepare(`
-      UPDATE broadcast_drafts SET step = 'confirm', text = ?, button_text = ?, button_url = ? WHERE telegram_id = ?
-    `).bind(body, button ? button.text : null, button ? button.url : null, OWNER_ID).run();
-
-    return tg(env, "sendMessage", {
-      chat_id: chatId,
-      text: `Preview:\n\n${body}${button ? "\n\nButton: " + button.text : ""}\n\nSend now?`,
-      reply_markup: { inline_keyboard: [[{ text: "✅ Send", callback_data: "bc_send" }], [{ text: "✖️ Cancel", callback_data: "bc_cancel" }]] }
-    }).then(() => true);
+  if (data === "bc_cancel") {
+    await env.DB.prepare(`DELETE FROM broadcast_drafts WHERE telegram_id = ?`).bind(OWNER_ID).run();
+    await tg(env, "sendMessage", { chat_id: chatId, text: "Broadcast cancelled." });
+    return true;
   }
+
+  if (data === "bc_target_users" || data === "bc_target_chats") {
+    const type = data === "bc_target_users" ? "users" : "chats";
+    await env.DB.prepare(`UPDATE broadcast_drafts SET target_type = ?, step = 'content' WHERE telegram_id = ?`).bind(type, OWNER_ID).run();
+    await tg(env, "sendMessage", {
+      chat_id: chatId, parse_mode: "HTML",
+      text: `✅ Target set.\n\nNow send me the message.\nYou can send <b>Text</b>, <b>Photo</b>, <b>Link</b> or <b>Forward a post</b>.\n\nTo add a button, put <code>Button Text | https://link</code> on the last line.`
+    });
+    return true;
+  }
+
+  if (data === "bc_target_specific_chat") {
+    await env.DB.prepare(`UPDATE broadcast_drafts SET target_type = 'specific_chat', step = 'waiting_id' WHERE telegram_id = ?`).bind(OWNER_ID).run();
+    await tg(env, "sendMessage", {
+      chat_id: chatId, parse_mode: "HTML",
+      text: `Send the @username or Chat ID of the channel/group (e.g., <code>@my_channel</code> or <code>-100123456</code>).`
+    });
+    return true;
+  }
+
+  if (data === "bc_send") {
+    await executeBroadcast(env, chatId);
+    return true;
+  }
+
   return false;
 }
 
-export async function sendBroadcast(env, chatId) {
+// 3. Handle Content Input (Photo, Text, Caption)
+export async function handleBroadcastContent(env, message) {
+  const chatId = message.chat.id;
+  const text = message.text || message.caption || "";
+  const photo = message.photo ? message.photo[message.photo.length - 1].file_id : null;
+
   const draft = await env.DB.prepare(`SELECT * FROM broadcast_drafts WHERE telegram_id = ?`).bind(OWNER_ID).first();
-  if (!draft || draft.step !== "confirm") {
-    return tg(env, "sendMessage", { chat_id: chatId, text: "Nothing to send. Start again from Broadcast." });
+  if (!draft) return false;
+
+  // Handling Specific Chat ID input
+  if (draft.step === 'waiting_id' && text) {
+    await env.DB.prepare(`UPDATE broadcast_drafts SET selected_ids = ?, step = 'content' WHERE telegram_id = ?`).bind(text.trim(), OWNER_ID).run();
+    await tg(env, "sendMessage", {
+      chat_id: chatId, parse_mode: "HTML",
+      text: `✅ Target saved: <code>${esc(text.trim())}</code>\n\nNow send me the message.`
+    });
+    return true;
   }
 
-  // Selected mode: the admin's next chat list is the target. Simple version: all postable chats.
-  const rows = await env.DB.prepare(`SELECT chat_id FROM bot_chats WHERE can_post = 1`).all();
-  const targets = rows.results || [];
+  // Handling Message Content
+  if (draft.step === 'content') {
+    if (!text && !photo) return false;
 
-  const keyboard = draft.button_text
-    ? { inline_keyboard: [[{ text: draft.button_text, url: draft.button_url }]] }
-    : undefined;
+    let finalText = text;
+    let buttonText = null;
+    let buttonUrl = null;
 
-  let sent = 0, failed = 0;
-  for (const c of targets) {
-    const r = await tg(env, "sendMessage", {
-      chat_id: c.chat_id,
-      text: draft.text,
-      reply_markup: keyboard
-    });
-    if (r.ok) sent++;
+    // Parse button if present
+    if (finalText) {
+      const lines = finalText.split("\n");
+      const lastLine = lines[lines.length - 1];
+      const parts = lastLine.split("|").map(s => s.trim());
+      
+      if (parts.length === 2 && /^https:\/\//.test(parts[1])) {
+        buttonText = parts[0];
+        buttonUrl = parts[1];
+        lines.pop();
+        finalText = lines.join("\n").trim();
+      }
+    }
+
+    await env.DB.prepare(`
+      UPDATE broadcast_drafts 
+      SET text = ?, photo = ?, button_text = ?, button_url = ?, step = 'confirm' 
+      WHERE telegram_id = ?
+    `).bind(finalText, photo, buttonText, buttonUrl, OWNER_ID).run();
+
+    const keyboard = buttonText ? { inline_keyboard: [[{ text: buttonText, url: buttonUrl }]] } : null;
+    const previewText = `👀 <b>Preview</b>\nTarget: ${draft.target_type === 'users' ? 'All Users' : draft.target_type === 'chats' ? 'All Chats' : draft.selected_ids}\n\n${finalText || "(Photo)"}`;
+    const confirmKb = {
+      inline_keyboard: [
+        [{ text: "🚀 Send Now", callback_data: "bc_send" }],
+        [{ text: "❌ Cancel", callback_data: "bc_cancel" }]
+      ]
+    };
+
+    if (photo) {
+      await tg(env, "sendPhoto", { chat_id: chatId, photo, caption: previewText, parse_mode: "HTML", reply_markup: confirmKb });
+    } else {
+      await tg(env, "sendMessage", { chat_id: chatId, text: previewText, parse_mode: "HTML", reply_markup: confirmKb, disable_web_page_preview: false });
+    }
+    return true;
+  }
+
+  return false;
+}
+
+// 4. Execute Broadcast
+async function executeBroadcast(env, chatId) {
+  const draft = await env.DB.prepare(`SELECT * FROM broadcast_drafts WHERE telegram_id = ? AND step = 'confirm'`).bind(OWNER_ID).first();
+  if (!draft) return tg(env, "sendMessage", { chat_id: chatId, text: "❌ No draft found." });
+
+  await tg(env, "sendMessage", { chat_id: chatId, text: "⏳ Broadcasting started..." });
+
+  let targets = [];
+  if (draft.target_type === 'users') {
+    const r = await env.DB.prepare(`SELECT telegram_id as id FROM users`).all();
+    targets = r.results.map(x => x.id);
+  } else if (draft.target_type === 'chats') {
+    const r = await env.DB.prepare(`SELECT chat_id as id FROM bot_chats WHERE can_post = 1`).all();
+    targets = r.results.map(x => x.id);
+  } else if (draft.target_type === 'specific_chat') {
+    targets = [draft.selected_ids];
+  }
+
+  const keyboard = draft.button_text ? { inline_keyboard: [[{ text: draft.button_text, url: draft.button_url }]] } : undefined;
+  let success = 0, failed = 0;
+
+  for (const target of targets) {
+    const method = draft.photo ? "sendPhoto" : "sendMessage";
+    const body = draft.photo
+      ? { chat_id: target, photo: draft.photo, caption: draft.text, parse_mode: "HTML", reply_markup: keyboard }
+      : { chat_id: target, text: draft.text, parse_mode: "HTML", reply_markup: keyboard, disable_web_page_preview: false };
+
+    const res = await tg(env, method, body);
+    if (res.ok) success++;
     else {
       failed++;
-      await env.DB.prepare(`UPDATE bot_chats SET can_post = 0 WHERE chat_id = ?`).bind(c.chat_id).run();
+      if (draft.target_type === 'chats') {
+        await env.DB.prepare(`UPDATE bot_chats SET can_post = 0 WHERE chat_id = ?`).bind(target).run();
+      }
     }
     await sleep(PAUSE_MS);
   }
 
   await env.DB.prepare(`DELETE FROM broadcast_drafts WHERE telegram_id = ?`).bind(OWNER_ID).run();
-  return tg(env, "sendMessage", { chat_id: chatId, text: `📣 Broadcast done.\nSent: ${sent}\nFailed (chat marked as no-post): ${failed}` });
+  return tg(env, "sendMessage", { chat_id: chatId, text: `✅ Broadcast complete.\nSent: ${success}\nFailed: ${failed}` });
 }
