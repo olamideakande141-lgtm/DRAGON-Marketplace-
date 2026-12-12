@@ -1,15 +1,21 @@
-// Earn menu by category. Only verifiable categories hold tasks. Others show "coming soon".
+// Earn menu by category.
+// Channels/Groups use live membership check.
+// Reactions use reaction_events (see recordReaction).
+// Views route to the view flow (views.js / viewflow.js).
+// Bot & Mini App tasks use the proof-upload flow (verify.js).
+import { listProofTasks } from "./verify.js";
 
 const TASK_LIST_LIMIT = 20;
 const fmt = n => Number(n || 0).toLocaleString();
 
 const CATEGORIES = {
-  channels: { label: "📢 Channels", kind: "join", verifiable: true },
-  groups: { label: "👥 Groups", kind: "join", verifiable: true },
-  bots: { label: "🤖 Bots", kind: "bot", verifiable: false },
-  views: { label: "👁 Views", kind: "view", verifiable: true },
-  reactions: { label: "❤️ Reactions", kind: "reaction", verifiable: true },
-  boost: { label: "⚡ Boost", kind: "boost", verifiable: false }
+  channels:  { label: "📢 Channels",       kind: "join",           verifiable: true },
+  groups:    { label: "👥 Groups",         kind: "join",           verifiable: true },
+  bots:      { label: "🤖 Bot Tasks",      kind: "bot_start",      verifiable: true },
+  views:     { label: "👁 Views",          kind: "view",           verifiable: true },
+  reactions: { label: "❤️ Reactions",      kind: "reaction",       verifiable: true },
+  miniapp:   { label: "🧩 Mini App Tasks", kind: "miniapp_action", verifiable: true },
+  boost:     { label: "⚡ Boost",          kind: "boost",          verifiable: false }
 };
 
 async function tgCall(env, method, data) {
@@ -50,7 +56,7 @@ export async function recordReaction(env, reaction) {
   `).bind(chatUsername, reaction.message_id, String(userId)).run();
 }
 
-// Live tasks of a kind that still have funds in their campaign reserve
+// Live tasks of a kind that still have funds in their campaign reserve.
 async function liveTasks(env, kind) {
   const rows = await env.DB.prepare(`
     SELECT t.id, t.title, t.chat_username, t.reward, t.kind, t.message_id
@@ -66,7 +72,7 @@ async function liveTasks(env, kind) {
   return rows.results || [];
 }
 
-// Join tasks the user has not completed and is not already a member of
+// Join tasks the user has not completed and is not already a member of.
 async function openTasksFor(env, tasks, user) {
   const open = [];
   for (const t of tasks) {
@@ -83,7 +89,7 @@ async function openTasksFor(env, tasks, user) {
   return open;
 }
 
-// Reaction tasks the user has not completed and has not already reacted to
+// Reaction tasks the user has not completed.
 async function openReactionsFor(env, tasks, user) {
   const open = [];
   for (const t of tasks) {
@@ -97,7 +103,7 @@ async function openReactionsFor(env, tasks, user) {
   return open;
 }
 
-// Live view tasks the user has not claimed yet (for Earn menu count)
+// Live view tasks the user has not claimed yet (for Earn menu count).
 async function openViewsFor(env, user) {
   const tasks = await liveTasks(env, "view");
   const open = [];
@@ -117,24 +123,53 @@ async function openViewsFor(env, user) {
   return open;
 }
 
-// Main Earn screen: category buttons with live counts
+// NEW: proof tasks (bot / mini app) the user has not yet submitted and does not own.
+async function openProofTasksFor(env, user, kind) {
+  const tasks = await liveTasks(env, kind);
+  const open = [];
+  for (const t of tasks) {
+    const sub = await env.DB.prepare(`
+      SELECT 1 FROM task_submissions WHERE task_id = ? AND telegram_id = ?
+    `).bind(t.id, String(user.id)).first();
+    if (sub) continue;
+
+    const camp = await env.DB.prepare(`
+      SELECT advertiser_id FROM campaigns WHERE id = (SELECT campaign_id FROM tasks WHERE id = ?)
+    `).bind(t.id).first();
+    if (camp && String(camp.advertiser_id) === String(user.id)) continue;
+
+    open.push(t);
+  }
+  return open;
+}
+
+// Main Earn screen: category buttons with live counts.
 export async function showEarnMenu(env, chatId, user) {
   const counts = {};
 
   for (const key of Object.keys(CATEGORIES)) {
     const cat = CATEGORIES[key];
+
     if (!cat.verifiable) {
       counts[key] = 0;
       continue;
     }
+
     if (key === "views") {
       counts[key] = (await openViewsFor(env, user)).length;
       continue;
     }
+
     if (key === "reactions") {
       counts[key] = (await openReactionsFor(env, await liveTasks(env, "reaction"), user)).length;
       continue;
     }
+
+    if (key === "bots" || key === "miniapp") {
+      counts[key] = (await openProofTasksFor(env, user, cat.kind)).length;
+      continue;
+    }
+
     const tasks = await liveTasks(env, cat.kind);
     const open = await openTasksFor(env, tasks, user);
     counts[key] = open.length;
@@ -148,26 +183,48 @@ export async function showEarnMenu(env, chatId, user) {
       ],
       [
         { text: `👁 Views · ${counts.views}`, callback_data: "earn_views" },
-        { text: `🤖 Bots · ${counts.bots}`, callback_data: "earn_cat_bots" }
+        { text: `❤️ Reactions · ${counts.reactions}`, callback_data: "earn_cat_reactions" }
       ],
       [
-        { text: `❤️ Reactions · ${counts.reactions}`, callback_data: "earn_cat_reactions" },
+        { text: `🤖 Bots · ${counts.bots}`, callback_data: "earn_cat_bots" },
+        { text: `🧩 Mini Apps · ${counts.miniapp}`, callback_data: "earn_cat_miniapp" }
+      ],
+      [
         { text: `⚡ Boost · ${counts.boost}`, callback_data: "earn_cat_boost" }
       ]
     ]
   };
 
-  return send(env, chatId, "⚡ <b>Choose a task category to earn</b>\n\nPick a category to see the tasks you can do.", keyboard);
+  return send(
+    env,
+    chatId,
+    "⚡ <b>Choose a task category to earn</b>\n\nPick a category to see the tasks you can do.",
+    keyboard
+  );
 }
 
-// One category: show tasks, or "coming soon" if it cannot be verified yet
+// One category: show tasks, or "coming soon" if it cannot be verified yet.
 export async function showCategory(env, chatId, user, key) {
   const cat = CATEGORIES[key];
   if (!cat) return send(env, chatId, "Unknown category.");
 
   if (key === "views") {
-    return send(env, chatId, "👁 <b>Views</b>\n\nTap Views from the Earn menu to start viewing posts.", { inline_keyboard: [[{ text: "👁 Start Views", callback_data: "earn_views" }], [{ text: "⬅️ Back to categories", callback_data: "earn_back" }]] });
+    return send(
+      env,
+      chatId,
+      "👁 <b>Views</b>\n\nTap Views from the Earn menu to start viewing posts.",
+      {
+        inline_keyboard: [
+          [{ text: "👁 Start Views", callback_data: "earn_views" }],
+          [{ text: "⬅️ Back to categories", callback_data: "earn_back" }]
+        ]
+      }
+    );
   }
+
+  // Bot / Mini App tasks go through the proof-upload flow in verify.js
+  if (key === "bots")    return listProofTasks(env, chatId, user, "bot");
+  if (key === "miniapp") return listProofTasks(env, chatId, user, "miniapp");
 
   if (!cat.verifiable) {
     return send(
@@ -200,13 +257,17 @@ export async function showCategory(env, chatId, user, key) {
 
   const keyboard = {
     inline_keyboard: [
-      ...tasks.map(t => {
+      ...tasks.flatMap(t => {
         const url = t.kind === "reaction" && t.message_id
           ? `https://t.me/${t.chat_username}/${t.message_id}`
           : `https://t.me/${t.chat_username}`;
+
         return [
-          { text: `+${fmt(t.reward)} | ${t.title}`, url },
-          { text: "✅ Check", callback_data: `task_check_${t.id}` }
+          [{ text: `+${fmt(t.reward)} | ${t.title}`, url }],
+          [
+            { text: "✅ Check", callback_data: `task_check_${t.id}` },
+            { text: "🚩 Report", callback_data: `proof_report_${t.id}` }
+          ]
         ];
       }),
       [{ text: "⬅️ Back to categories", callback_data: "earn_back" }]
@@ -265,7 +326,8 @@ export async function checkTask(env, chatId, user, taskId) {
       return send(
         env,
         chatId,
-        "❌ We have not seen your reaction yet. Open the post, react to it, wait a few seconds, then tap Check again.\n\nAnonymous reactions cannot be verified."
+        "❌ We have not seen your reaction yet. Open the post, react to it, wait a few seconds, then tap Check again.\n\nAnonymous reactions cannot be verified.",
+        { inline_keyboard: [[{ text: "🚩 Report This Task", callback_data: `proof_report_${t.id}` }]] }
       );
     }
   } else {
