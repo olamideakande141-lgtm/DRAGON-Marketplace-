@@ -15,6 +15,7 @@
   .status { min-height: 48px; margin-top: 14px; line-height: 1.4; }
   .test { color: #fbbf24; font-weight: bold; min-height: 20px; }
   .debug { color: #9ca3af; font-size: 12px; margin-top: 12px; word-break: break-all; }
+  .balance { color: #34d399; font-size: 15px; margin-top: 8px; min-height: 20px; }
 </style>
 </head>
 <body>
@@ -22,6 +23,7 @@
 <div class="card">
   <p>Reward: <b id="reward">100</b> DRAGON per completed ad</p>
   <p id="mode" class="test"></p>
+  <p id="balance" class="balance"></p>
   <div id="status" class="status">Tap the button to watch an advertisement.</div>
   <button id="watch">▶ Watch Advertisement</button>
   <div id="debug" class="debug"></div>
@@ -32,21 +34,72 @@ if (tg) { tg.ready(); tg.expand(); }
 
 const params = new URLSearchParams(location.search);
 const linkUser = params.get("u");
-const linkTs = params.get("ts");
-const linkSig = params.get("sig");
+const linkTs   = params.get("ts");
+const linkSig  = params.get("sig");
+const blockId  = params.get("block") || "";
 const initData = tg ? tg.initData : "";
-const hasAuth = !!initData || !!(linkUser && linkTs && linkSig);
+const hasAuth  = !!initData || !!(linkUser && linkTs && linkSig);
 
-const statusEl = document.getElementById("status");
-const watchBtn = document.getElementById("watch");
-const debugEl = document.getElementById("debug");
+const statusEl  = document.getElementById("status");
+const watchBtn  = document.getElementById("watch");
+const debugEl   = document.getElementById("debug");
+const balanceEl = document.getElementById("balance");
 let busy = false;
+
+// ---------- tiny utilities ----------
+
+function setStatus(text) { statusEl.textContent = text; }
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+function uuid() {
+  if (crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  // Fallback for older WebViews
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const hex = [...b].map(x => x.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+}
+
+// ---------- ad provider adapter ----------
+// Swap the whole network by replacing this object.
+// Required shape: { name, isReady(), show() -> Promise<void> }
+
+const AdProvider = {
+  name: "adsgram",
+  isReady() {
+    return typeof window.tads !== "undefined" && typeof window.tads.show === "function";
+  },
+  show() {
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; resolve(); } };
+      const fail = (msg) => { if (!done) { done = true; reject(new Error(msg)); } };
+
+      const opts = {
+        onReward:   finish,
+        onComplete: finish,
+        onClose:    () => fail("Advertisement was closed before completion."),
+        onError:    (err) => fail("Ad failed to load" + (err && err.message ? ": " + err.message : "."))
+      };
+      if (blockId) opts.blockId = blockId;
+
+      try {
+        window.tads.show(opts);
+      } catch (e) {
+        fail("Ad SDK error: " + (e && e.message ? e.message : "unknown"));
+      }
+    });
+  }
+};
 
 debugEl.textContent =
   "Auth: " + (initData ? "telegram" : (hasAuth ? "link" : "none")) +
-  " | Ad SDK: " + (typeof window.tads !== "undefined" ? "loaded" : "NOT loaded");
+  " | Provider: " + AdProvider.name +
+  " | SDK: " + (AdProvider.isReady() ? "loaded" : "NOT loaded");
 
-function setStatus(text) { statusEl.textContent = text; }
+// ---------- API layer ----------
 
 function authHeaders() {
   if (initData) return { "X-Telegram-Init-Data": initData };
@@ -67,7 +120,7 @@ async function api(path, body) {
 
 async function loadMe() {
   if (!hasAuth) {
-    setStatus("Open this page from the bot's menu.");
+    setStatus("Open this page from the bot menu to watch ads.");
     watchBtn.disabled = true;
     return;
   }
@@ -76,41 +129,79 @@ async function loadMe() {
     document.getElementById("reward").textContent = data.adReward;
     document.getElementById("mode").textContent =
       data.testMode ? "TEST MODE: no spendable DRAGON is paid." : "";
+    balanceEl.textContent = "Balance: " + Number(data.available || 0).toLocaleString() + " DRAGON";
   } catch (e) {
     setStatus("Could not verify your account: " + e.message);
     watchBtn.disabled = true;
   }
 }
 
-// Runs only when the user taps, so the ad is allowed to show
+// ---------- completion handshake ----------
+// The reward is credited when BOTH:
+//   1. the frontend reports completion (this call)
+//   2. the ad provider confirms via its postback
+// Whichever arrives second triggers the credit. So we poll for up to ~60 s.
+
+async function completeAndWait(sessionId, onProgress) {
+  let last = null;
+  const tries = 20;       // 20 × 3 s = 60 s max
+  const delayMs = 3000;
+
+  for (let i = 0; i < tries; i++) {
+    try {
+      last = await api("/api/ad/complete", { sessionId });
+    } catch (e) {
+      // Transient network hiccup — keep polling.
+      last = null;
+    }
+
+    if (last && last.success && !last.pending) return last;
+    if (i === 0 && onProgress) onProgress();
+
+    await sleep(delayMs);
+  }
+  return last;
+}
+
+// ---------- watch flow ----------
+
 watchBtn.addEventListener("click", async () => {
   if (busy) return;
 
-  if (typeof window.tads === "undefined" || typeof window.tads.show !== "function") {
+  if (!AdProvider.isReady()) {
     setStatus("The ad provider did not load. Check your connection, then tap again.");
     return;
   }
 
   busy = true;
   watchBtn.disabled = true;
-  const sessionId = crypto.randomUUID();
+  const sessionId = uuid();
 
   try {
     setStatus("⏳ Preparing advertisement...");
     await api("/api/ad/start", { sessionId });
 
     setStatus("▶ Advertisement is playing...");
-    await new Promise((resolve, reject) => {
-      window.tads.show({
-        onComplete: () => resolve(),
-        onClose: () => reject(new Error("Advertisement was not completed.")),
-        onError: () => reject(new Error("Ad failed to load."))
-      });
+    await AdProvider.show();
+
+    setStatus("⏳ Ad finished. Confirming your reward...");
+    const result = await completeAndWait(sessionId, () => {
+      setStatus("⏳ Confirming with ad provider, please wait...");
     });
 
-    setStatus("Ad finished. Checking your reward...");
-    const data = await api("/api/ad/complete", { sessionId });
-    setStatus("✅ " + data.message);
+    if (result && result.success && !result.pending) {
+      setStatus("✅ " + (result.message || "Reward credited."));
+    } else {
+      setStatus("✅ Ad watched. The reward will appear in your balance shortly — you can close this page.");
+    }
+
+    // Refresh balance after reward
+    try {
+      const me = await api("/api/me");
+      balanceEl.textContent =
+        "Balance: " + Number(me.available || 0).toLocaleString() + " DRAGON";
+    } catch (e) { /* not critical */ }
+
   } catch (e) {
     setStatus("❌ " + (e && e.message ? e.message : "Advertisement was not completed. Tap to try again."));
   } finally {
