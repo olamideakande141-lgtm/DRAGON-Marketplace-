@@ -57,6 +57,10 @@ async function sendMessage(env, chatId, text, keyboard = null) {
   return telegram(env, "sendMessage", data);
 }
 
+async function deleteMessage(env, chatId, messageId) {
+  return telegram(env, "deleteMessage", { chat_id: chatId, message_id: messageId });
+}
+
 // ---------- SIGNED AD LINK ----------
 async function hmacHex(key, message) {
   const enc = new TextEncoder();
@@ -174,7 +178,7 @@ async function getBalance(env, userId) {
   return env.DB.prepare(`SELECT available, test_credits, reserved FROM balances WHERE telegram_id = ?`).bind(String(userId)).first();
 }
 
-// ---------- VIEWS LOGIC (Merged) ----------
+// ---------- VIEWS LOGIC ----------
 const VIEW_WAIT_SEC = 15;
 
 async function liveViewTasks(env) {
@@ -263,7 +267,10 @@ async function handleViewCallback(env, chatId, user, data) {
 
 // ---------- PROMOTE ----------
 function validateDestination(type, raw) {
-  const text = String(raw || "").trim();
+  let text = String(raw || "").trim();
+  // Strip query parameters like ?start=...
+  text = text.split('?')[0];
+
   if (type === "channel" || type === "group") {
     const m = text.match(/^(?:https:\/\/)?t\.me\/([A-Za-z][A-Za-z0-9_]{4,})$|^@([A-Za-z][A-Za-z0-9_]{4,})$/i);
     return m ? "https://t.me/" + (m[1] || m[2]) : null;
@@ -673,7 +680,7 @@ async function handleAction(env, chatId, user, action) {
   }
 
   if (action === "deposit") {
-    return sendMessage(env, chatId, "🪙 <b>Choose a deposit network</b>", {
+    return sendMessage(env, chatId, "🪙 <b>Choose a deposit network</b>\n\nMinimum deposit: 5 USDT equivalent.", {
       inline_keyboard: [
         [{ text: "₿ Bitcoin (BTC)", callback_data: "dep_btc" }],
         [{ text: "💵 USDT TRC20", callback_data: "dep_trc20" }],
@@ -690,8 +697,8 @@ async function handleAction(env, chatId, user, action) {
     };
     const net = networks[action];
     await sendMessage(env, chatId, "⏳ Loading address...");
-    await new Promise(r => setTimeout(r, 3000));
-    return sendMessage(env, chatId, "🪙 <b>" + net.name + " address</b>\n\n<code>" + (net.address || "Not configured") + "</code>\n\n⚠️ " + net.warning);
+    await new Promise(r => setTimeout(r, 2000));
+    return sendMessage(env, chatId, "🪙 <b>" + net.name + " address</b>\n\n<code>" + (net.address || "Not configured") + "</code>\n\n⚠️ " + net.warning + "\n\nMinimum deposit: 5 USDT equivalent.");
   }
 
   if (action === "earn") {
@@ -705,7 +712,17 @@ async function handleAction(env, chatId, user, action) {
     const link = `https://t.me/${env.BOT_USERNAME}?start=${user.id}`;
     const invited = await env.DB.prepare(`SELECT COUNT(*) AS total FROM referrals WHERE referrer_id = ?`).bind(String(user.id)).first();
     const qualified = await env.DB.prepare(`SELECT COUNT(*) AS total FROM referrals WHERE referrer_id = ? AND reward_status IN ('qualified', 'paid')`).bind(String(user.id)).first();
-    return sendMessage(env, chatId, `👥 <b>Invite Friends</b>\n\nYour link:\n${link}\n\nInvited: ${fmt(invited?.total)}\nQualified: ${fmt(qualified?.total)}\n\nReward: 2,500 DRAGON per friend.`);
+    const earned = await env.DB.prepare(`SELECT COALESCE(SUM(amount), 0) AS total FROM ledger WHERE telegram_id = ? AND description LIKE 'Referral%'`).bind(String(user.id)).first();
+    
+    return sendMessage(env, chatId, 
+      `👥 <b>Invite Friends</b>\n\n` +
+      `Your link:\n${link}\n\n` +
+      `📊 <b>Your referral stats</b>\n` +
+      `Invited: ${fmt(invited?.total)}\n` +
+      `Qualified: ${fmt(qualified?.total)}\n` +
+      `Referral DRAGON earned: ${fmt(earned?.total)}\n\n` +
+      `Reward: 2,500 DRAGON per friend.`
+    );
   }
 
   if (action === "history") {
@@ -724,9 +741,13 @@ async function handleAction(env, chatId, user, action) {
 async function handleCallback(env, callback, ctx) {
   const data = callback.data;
   const chatId = callback.message.chat.id;
+  const messageId = callback.message.message_id;
   const user = callback.from;
 
   await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
+
+  // Delete the previous message to prevent chat clutter
+  await deleteMessage(env, chatId, messageId);
 
   if (String(user.id) === OWNER_ID && data.startsWith("adm_")) {
     if (await handleAdminCallback(env, chatId, user, data)) return;
@@ -909,9 +930,8 @@ export default {
     }
 
     if (url.pathname === "/telegram-webhook" && request.method === "POST") {
-      // TEMPORARILY DISABLED SECRET CHECK TO CATCH ERRORS
-      // const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-      // if (!env.WEBHOOK_SECRET || secret !== env.WEBHOOK_SECRET) return new Response("Unauthorized", { status: 401 });
+      const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+      if (!env.WEBHOOK_SECRET || secret !== env.WEBHOOK_SECRET) return new Response("Unauthorized", { status: 401 });
 
       const update = await request.json();
       try {
@@ -923,7 +943,6 @@ export default {
         console.log("UPDATE ERROR", String(error));
         const chatId = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
         if (chatId) {
-            // Force the bot to send the error directly to you in Telegram
             await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
