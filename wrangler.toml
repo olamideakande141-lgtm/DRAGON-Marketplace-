@@ -17,7 +17,7 @@ invocation_logs = true
 persist = true
 
 [triggers]
-crons = ["0 * * * *"]
+crons = ["*/5 * * * *"]
 
 [vars]
 BOT_USERNAME = "dragon_promotion_bot"
