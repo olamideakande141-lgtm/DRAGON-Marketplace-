@@ -157,8 +157,11 @@ async function earnBlockedUntil(env, userId) {
 }
 
 function earnBlockText(until) {
+  if (until > 2000000000) {
+    return "🚫 Earning is paused indefinitely because you left a channel early.\n\nPlease contact support to be pardoned.";
+  }
   const date = new Date(until * 1000).toUTCString();
-  return `🚫 Earning is paused for you until ${date}, because you left a channel before the protection period ended.`;
+  return `🚫 Earning is paused for you until ${date}.`;
 }
 
 async function showJoinMessage(env, chatId) {
@@ -217,7 +220,6 @@ async function handleViewCallback(env, chatId, user, data) {
     const task = await env.DB.prepare(`SELECT id, title, chat_username, reward, message_id FROM tasks WHERE id = ? AND kind = 'view' AND status = 'active'`).bind(taskId).first();
     if (!task) return sendMessage(env, chatId, "❌ Task unavailable.");
 
-    // IMPORTANT: The timer no longer starts here. It starts when they click the redirect link.
     const redirectUrl = `${env.PUBLIC_BASE_URL}/view-redirect?task=${taskId}&user=${uid}`;
 
     return sendMessage(env, chatId, `👁 <b>${esc(task.title)}</b>\n\nTap <b>Open Post</b> below and stay in the channel for <b>15 seconds</b>. Then come back and tap <b>I'm Back</b>.`, {
@@ -750,7 +752,6 @@ async function handleCallback(env, callback, ctx) {
 
   await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
 
-  // Delete the previous message to prevent chat clutter
   await deleteMessage(env, chatId, messageId);
 
   if (String(user.id) === OWNER_ID && data.startsWith("adm_")) {
@@ -933,20 +934,13 @@ export default {
       return providerPostback(env, Object.fromEntries(url.searchParams.entries()));
     }
 
-    // NEW: The View Redirect Route
     if (url.pathname === "/view-redirect") {
       const taskId = url.searchParams.get("task");
       const uid = url.searchParams.get("user");
       if (taskId && uid) {
-        // Save the exact timestamp the moment they click the link
         await env.DB.prepare(`INSERT OR REPLACE INTO view_attempts (telegram_id, task_id, started_at) VALUES (?, ?, strftime('%s','now'))`).bind(uid, taskId).run();
-        
-        // Fetch the post link
         const task = await env.DB.prepare(`SELECT chat_username, message_id FROM tasks WHERE id = ?`).bind(taskId).first();
-        if (task) {
-          // Redirect them to Telegram
-          return Response.redirect(`https://t.me/${task.chat_username}/${task.message_id}`, 302);
-        }
+        if (task) return Response.redirect(`https://t.me/${task.chat_username}/${task.message_id}`, 302);
       }
       return new Response("Invalid link", { status: 400 });
     }
