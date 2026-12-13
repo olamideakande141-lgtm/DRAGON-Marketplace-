@@ -43,6 +43,13 @@ async function requireOwner(request, env) {
   return { user };
 }
 
+async function writeAudit(env, adminId, action, target, previous, next, reason) {
+  await env.DB.prepare(`
+    INSERT INTO admin_audit_logs (admin_id, action, target, previous_value, new_value, reason, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+  `).bind(String(adminId), action, String(target), String(previous ?? ""), String(next ?? ""), reason).run();
+}
+
 async function scalar(env, sql) {
   try { const row = await env.DB.prepare(sql).first(); return row ? Object.values(row)[0] || 0 : 0; } catch { return 0; }
 }
@@ -140,10 +147,8 @@ export async function handleAdminMessage(env, message) {
   const chatId = message.chat.id;
   const text = (message.text || "").trim();
 
-  // 1. Check for broadcast content (photo/text from forwarded post)
   if (await handleBroadcastContent(env, message)) return true;
 
-  // 2. Commands
   if (text === "/admin") {
     await send(env, chatId, "🛡 <b>DRAGON ADMIN CONTROL CENTER</b>", {
       inline_keyboard: [[{ text: "🛡 Open Admin Panel", web_app: { url: `${env.PUBLIC_BASE_URL}/admin.html` } }]]
@@ -163,7 +168,6 @@ export async function handleAdminMessage(env, message) {
     return true;
   }
 
-  // 3. Rejection Reason Draft
   const rejectDraft = await env.DB.prepare(`SELECT submission_id FROM admin_reject_drafts WHERE telegram_id = ?`).bind(OWNER_ID).first();
   if (rejectDraft) {
     await env.DB.prepare(`DELETE FROM admin_reject_drafts WHERE telegram_id = ?`).bind(OWNER_ID).run();
@@ -178,7 +182,6 @@ export async function handleAdminMessage(env, message) {
 export async function handleAdminCallback(env, chatId, user, data) {
   if (String(user.id) !== OWNER_ID) return false;
 
-  // Broadcast Callbacks
   if (data.startsWith("bc_")) {
     if (await handleBroadcastCallback(env, chatId, data)) return true;
   }
@@ -231,6 +234,27 @@ export async function handleAdminApi(request, env) {
       return Response.json({ user, balance: balance || { available: 0 } });
     }
 
+    // RESTORED: Suspend / Reactivate User
+    if (path === "/admin-api/status" && request.method === "POST") {
+      const body = await request.json();
+      const id = String(body.id || "");
+      const reason = String(body.reason || "").trim();
+      const next = body.action === "reactivate" ? "active" : body.action === "suspend" ? "suspended" : null;
+
+      if (!id || !next) return bad("Invalid request.");
+      if (reason.length < 5) return bad("Reason must be at least 5 characters.");
+      if (id === OWNER_ID) return bad("The owner account cannot be suspended.");
+
+      const current = await env.DB.prepare(`SELECT status FROM users WHERE telegram_id = ?`).bind(id).first();
+      if (!current) return Response.json({ error: "User not found" }, { status: 404 });
+
+      await env.DB.prepare(`UPDATE users SET status = ? WHERE telegram_id = ?`).bind(next, id).run();
+      await writeAudit(env, adminId, body.action, id, current.status, next, reason);
+
+      return Response.json({ ok: true, status: next });
+    }
+
+    // Credit / Debit Balance
     if (path === "/admin-api/adjust" && request.method === "POST") {
       const body = await request.json();
       const id = String(body.id || "").trim();
@@ -286,21 +310,37 @@ export async function handleAdminApi(request, env) {
       return Response.json({ ok: true });
     }
 
+    // Broadcast API
     if (path === "/admin-api/broadcast" && request.method === "POST") {
-      const { text } = await request.json();
-      if (!text) return bad("Text required.");
+      const { target, text, photo_url } = await request.json();
+      if (!text && !photo_url) return bad("Text or Image URL required.");
       
-      const users = await env.DB.prepare(`SELECT telegram_id FROM users`).all();
+      let targets = [];
+      if (target === 'chats') {
+        const rows = await env.DB.prepare(`SELECT chat_id FROM bot_chats WHERE can_post = 1`).all();
+        targets = rows.results.map(r => r.chat_id);
+      } else {
+        const rows = await env.DB.prepare(`SELECT telegram_id FROM users`).all();
+        targets = rows.results.map(r => r.telegram_id);
+      }
+
       let sent = 0;
-      for (const u of users.results) {
+      for (const t of targets) {
         try {
-          await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ chat_id: u.telegram_id, text: text, parse_mode: "HTML", disable_web_page_preview: false })
-          });
+          if (photo_url) {
+            await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`, {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ chat_id: t, photo: photo_url, caption: text, parse_mode: "HTML" })
+            });
+          } else {
+            await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ chat_id: t, text: text, parse_mode: "HTML", disable_web_page_preview: false })
+            });
+          }
           sent++;
-          await new Promise(r => setTimeout(r, 100));
-        } catch(e) {}
+          await new Promise(r => setTimeout(r, 50)); // Rate limit
+        } catch (e) {}
       }
       return Response.json({ ok: true, sent });
     }
