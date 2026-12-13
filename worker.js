@@ -217,11 +217,12 @@ async function handleViewCallback(env, chatId, user, data) {
     const task = await env.DB.prepare(`SELECT id, title, chat_username, reward, message_id FROM tasks WHERE id = ? AND kind = 'view' AND status = 'active'`).bind(taskId).first();
     if (!task) return sendMessage(env, chatId, "❌ Task unavailable.");
 
-    await env.DB.prepare(`INSERT OR REPLACE INTO view_attempts (telegram_id, task_id, started_at) VALUES (?, ?, strftime('%s','now'))`).bind(uid, taskId).run();
+    // IMPORTANT: The timer no longer starts here. It starts when they click the redirect link.
+    const redirectUrl = `${env.PUBLIC_BASE_URL}/view-redirect?task=${taskId}&user=${uid}`;
 
-    return sendMessage(env, chatId, `👁 <b>${esc(task.title)}</b>\n\nOpen the post below and stay in the channel for <b>15 seconds</b>, then tap <b>I'm Back</b>.`, {
+    return sendMessage(env, chatId, `👁 <b>${esc(task.title)}</b>\n\nTap <b>Open Post</b> below and stay in the channel for <b>15 seconds</b>. Then come back and tap <b>I'm Back</b>.`, {
       inline_keyboard: [
-        [{ text: "📖 Open Post", url: `https://t.me/${task.chat_username}/${task.message_id}` }],
+        [{ text: "📖 Open Post", url: redirectUrl }],
         [{ text: "✅ I'm Back", callback_data: `view_claim_${taskId}` }],
         [{ text: "⬅️ Cancel", callback_data: "earn_views" }]
       ]
@@ -231,7 +232,7 @@ async function handleViewCallback(env, chatId, user, data) {
   if (data.startsWith("view_claim_")) {
     const taskId = Number(data.replace("view_claim_", ""));
     const attempt = await env.DB.prepare(`SELECT started_at FROM view_attempts WHERE telegram_id = ? AND task_id = ?`).bind(uid, taskId).first();
-    if (!attempt) return sendMessage(env, chatId, "Tap the task first to start the timer.");
+    if (!attempt) return sendMessage(env, chatId, "❌ You must tap 'Open Post' first to start the timer.");
 
     const elapsed = Math.floor(Date.now() / 1000) - Number(attempt.started_at);
     if (elapsed < VIEW_WAIT_SEC) {
@@ -930,6 +931,24 @@ export default {
 
     if (url.pathname === "/ads-postback" && request.method === "GET") {
       return providerPostback(env, Object.fromEntries(url.searchParams.entries()));
+    }
+
+    // NEW: The View Redirect Route
+    if (url.pathname === "/view-redirect") {
+      const taskId = url.searchParams.get("task");
+      const uid = url.searchParams.get("user");
+      if (taskId && uid) {
+        // Save the exact timestamp the moment they click the link
+        await env.DB.prepare(`INSERT OR REPLACE INTO view_attempts (telegram_id, task_id, started_at) VALUES (?, ?, strftime('%s','now'))`).bind(uid, taskId).run();
+        
+        // Fetch the post link
+        const task = await env.DB.prepare(`SELECT chat_username, message_id FROM tasks WHERE id = ?`).bind(taskId).first();
+        if (task) {
+          // Redirect them to Telegram
+          return Response.redirect(`https://t.me/${task.chat_username}/${task.message_id}`, 302);
+        }
+      }
+      return new Response("Invalid link", { status: 400 });
     }
 
     if (url.pathname === "/telegram-webhook" && request.method === "POST") {
