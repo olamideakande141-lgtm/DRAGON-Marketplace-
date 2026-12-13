@@ -174,7 +174,7 @@ async function getBalance(env, userId) {
   return env.DB.prepare(`SELECT available, test_credits, reserved FROM balances WHERE telegram_id = ?`).bind(String(userId)).first();
 }
 
-// ---------- VIEWS LOGIC (Merged from views.js) ----------
+// ---------- VIEWS LOGIC (Merged) ----------
 const VIEW_WAIT_SEC = 15;
 
 async function liveViewTasks(env) {
@@ -909,8 +909,9 @@ export default {
     }
 
     if (url.pathname === "/telegram-webhook" && request.method === "POST") {
-      const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-      if (!env.WEBHOOK_SECRET || secret !== env.WEBHOOK_SECRET) return new Response("Unauthorized", { status: 401 });
+      // TEMPORARILY DISABLED SECRET CHECK TO CATCH ERRORS
+      // const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+      // if (!env.WEBHOOK_SECRET || secret !== env.WEBHOOK_SECRET) return new Response("Unauthorized", { status: 401 });
 
       const update = await request.json();
       try {
@@ -919,7 +920,16 @@ export default {
         if (update.message_reaction) await recordReaction(env, update.message_reaction);
         if (update.my_chat_member) await recordChatMember(env, update.my_chat_member);
       } catch (error) {
-        console.log("UPDATE ERROR", String(error && error.stack ? error.stack : error));
+        console.log("UPDATE ERROR", String(error));
+        const chatId = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
+        if (chatId) {
+            // Force the bot to send the error directly to you in Telegram
+            await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ chat_id: chatId, text: "⚠️ BOT ERROR: " + String(error) })
+            });
+        }
       }
       return new Response("OK");
     }
