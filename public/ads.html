@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DRAGON Watch Ads</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<!-- ADEXIUM SDK -->
 <script type="text/javascript" src="https://cdn.tgads.space/assets/js/adexium-widget.min.js"></script>
 <style>
   body { font-family: system-ui, sans-serif; background: #111827; color: #f9fafb; margin: 0; padding: 20px; text-align: center; }
@@ -68,17 +67,11 @@ const AdProvider = {
   show() {
     return new Promise((resolve, reject) => {
       try {
-        // Initialize Adexium exactly as you provided
         const adexiumWidget = new window.AdexiumWidget({
             wid: 'e025fd92-6759-4471-b5e5-a6e1ae5f581e', 
             adFormat: 'interstitial'
         });
-
-        // autoMode() shows the ad. Since it doesn't take callbacks, 
-        // we resolve immediately after calling it and let the backend 
-        // 60-second postback check verify the reward.
         adexiumWidget.autoMode();
-        
         setTimeout(() => resolve(), 1000); 
       } catch (e) {
         reject(new Error("Ad SDK error: " + (e && e.message ? e.message : "unknown")));
@@ -127,10 +120,11 @@ async function loadMe() {
   }
 }
 
+// Wait only 6 seconds for the postback so it doesn't hang
 async function completeAndWait(sessionId, onProgress) {
   let last = null;
-  const tries = 20; 
-  const delayMs = 3000;
+  const tries = 3; 
+  const delayMs = 2000;
 
   for (let i = 0; i < tries; i++) {
     try {
