@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DRAGON Watch Ads</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="https://js.tads.me/v1/tads.js"></script>
+<!-- ADEXIUM SDK -->
+<script type="text/javascript" src="https://cdn.tgads.space/assets/js/adexium-widget.min.js"></script>
 <style>
   body { font-family: system-ui, sans-serif; background: #111827; color: #f9fafb; margin: 0; padding: 20px; text-align: center; }
   h1 { font-size: 22px; }
@@ -36,7 +37,6 @@ const params = new URLSearchParams(location.search);
 const linkUser = params.get("u");
 const linkTs   = params.get("ts");
 const linkSig  = params.get("sig");
-const blockId  = params.get("block") || "";
 const initData = tg ? tg.initData : "";
 const hasAuth  = !!initData || !!(linkUser && linkTs && linkSig);
 
@@ -46,14 +46,11 @@ const debugEl   = document.getElementById("debug");
 const balanceEl = document.getElementById("balance");
 let busy = false;
 
-// ---------- tiny utilities ----------
-
 function setStatus(text) { statusEl.textContent = text; }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 function uuid() {
   if (crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
-  // Fallback for older WebViews
   const b = new Uint8Array(16);
   crypto.getRandomValues(b);
   b[6] = (b[6] & 0x0f) | 0x40;
@@ -62,33 +59,29 @@ function uuid() {
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
 
-// ---------- ad provider adapter ----------
-// Swap the whole network by replacing this object.
-// Required shape: { name, isReady(), show() -> Promise<void> }
-
+// ---------- ADEXIUM PROVIDER ----------
 const AdProvider = {
-  name: "adsgram",
+  name: "adexium",
   isReady() {
-    return typeof window.tads !== "undefined" && typeof window.tads.show === "function";
+    return typeof window.AdexiumWidget !== "undefined";
   },
   show() {
     return new Promise((resolve, reject) => {
-      let done = false;
-      const finish = () => { if (!done) { done = true; resolve(); } };
-      const fail = (msg) => { if (!done) { done = true; reject(new Error(msg)); } };
-
-      const opts = {
-        onReward:   finish,
-        onComplete: finish,
-        onClose:    () => fail("Advertisement was closed before completion."),
-        onError:    (err) => fail("Ad failed to load" + (err && err.message ? ": " + err.message : "."))
-      };
-      if (blockId) opts.blockId = blockId;
-
       try {
-        window.tads.show(opts);
+        // Initialize Adexium exactly as you provided
+        const adexiumWidget = new window.AdexiumWidget({
+            wid: 'e025fd92-6759-4471-b5e5-a6e1ae5f581e', 
+            adFormat: 'interstitial'
+        });
+
+        // autoMode() shows the ad. Since it doesn't take callbacks, 
+        // we resolve immediately after calling it and let the backend 
+        // 60-second postback check verify the reward.
+        adexiumWidget.autoMode();
+        
+        setTimeout(() => resolve(), 1000); 
       } catch (e) {
-        fail("Ad SDK error: " + (e && e.message ? e.message : "unknown"));
+        reject(new Error("Ad SDK error: " + (e && e.message ? e.message : "unknown")));
       }
     });
   }
@@ -98,8 +91,6 @@ debugEl.textContent =
   "Auth: " + (initData ? "telegram" : (hasAuth ? "link" : "none")) +
   " | Provider: " + AdProvider.name +
   " | SDK: " + (AdProvider.isReady() ? "loaded" : "NOT loaded");
-
-// ---------- API layer ----------
 
 function authHeaders() {
   if (initData) return { "X-Telegram-Init-Data": initData };
@@ -136,34 +127,23 @@ async function loadMe() {
   }
 }
 
-// ---------- completion handshake ----------
-// The reward is credited when BOTH:
-//   1. the frontend reports completion (this call)
-//   2. the ad provider confirms via its postback
-// Whichever arrives second triggers the credit. So we poll for up to ~60 s.
-
 async function completeAndWait(sessionId, onProgress) {
   let last = null;
-  const tries = 20;       // 20 × 3 s = 60 s max
+  const tries = 20; 
   const delayMs = 3000;
 
   for (let i = 0; i < tries; i++) {
     try {
       last = await api("/api/ad/complete", { sessionId });
     } catch (e) {
-      // Transient network hiccup — keep polling.
       last = null;
     }
-
     if (last && last.success && !last.pending) return last;
     if (i === 0 && onProgress) onProgress();
-
     await sleep(delayMs);
   }
   return last;
 }
-
-// ---------- watch flow ----------
 
 watchBtn.addEventListener("click", async () => {
   if (busy) return;
@@ -195,12 +175,10 @@ watchBtn.addEventListener("click", async () => {
       setStatus("✅ Ad watched. The reward will appear in your balance shortly — you can close this page.");
     }
 
-    // Refresh balance after reward
     try {
       const me = await api("/api/me");
-      balanceEl.textContent =
-        "Balance: " + Number(me.available || 0).toLocaleString() + " DRAGON";
-    } catch (e) { /* not critical */ }
+      balanceEl.textContent = "Balance: " + Number(me.available || 0).toLocaleString() + " DRAGON";
+    } catch (e) { }
 
   } catch (e) {
     setStatus("❌ " + (e && e.message ? e.message : "Advertisement was not completed. Tap to try again."));
