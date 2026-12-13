@@ -19,9 +19,10 @@ const QTY_PRESETS = [50, 100, 250, 500, 1000];
 const CAMPAIGN_TYPES = {
   channel:  { label: "📢 Channel Promotion",  kind: "publishable", unit: 750 },
   group:    { label: "👥 Group Promotion",    kind: "publishable", unit: 750 },
+  views:    { label: "👁 Post Views",         kind: "publishable", unit: 150 },
+  reactions:{ label: "❤️ Post Reactions",     kind: "reaction",    unit: 250 },
   bot:      { label: "🤖 Bot Promotion",      kind: "publishable", unit: 2500 },
-  miniapp:  { label: "🧩 Mini App Promotion", kind: "publishable", unit: 3000 },
-  reactions:{ label: "❤️ Post Reactions",     kind: "reaction",    unit: 250 }
+  miniapp:  { label: "🧩 Mini App Promotion", kind: "publishable", unit: 3000 }
 };
 
 const MENU = {
@@ -268,7 +269,6 @@ async function handleViewCallback(env, chatId, user, data) {
 // ---------- PROMOTE ----------
 function validateDestination(type, raw) {
   let text = String(raw || "").trim();
-  // Strip query parameters like ?start=...
   text = text.split('?')[0];
 
   if (type === "channel" || type === "group") {
@@ -283,7 +283,7 @@ function validateDestination(type, raw) {
     const m = text.match(/^(?:https:\/\/)?t\.me\/([A-Za-z][A-Za-z0-9_]{4,})\/([A-Za-z0-9_-]{2,64})$/i);
     return m ? "https://t.me/" + m[1] + "/" + m[2] : null;
   }
-  if (type === "reactions") {
+  if (type === "reactions" || type === "views") {
     const m = text.match(/^(?:https:\/\/)?t\.me\/([A-Za-z][A-Za-z0-9_]{4,}|c\/\d+)\/(\d+)$/i);
     return m ? "https://t.me/" + m[1] + "/" + m[2] : null;
   }
@@ -365,8 +365,8 @@ async function startCampaign(env, chatId, user) {
 }
 
 async function askDestination(env, chatId, campaignType) {
-  if (campaignType === "reactions") {
-    return sendMessage(env, chatId, "Step 2 of 6: send the post link for reactions.\n\nAdd <b>@dragon_promotion_bot</b> as an admin of the channel first, then send a link like <code>t.me/yourchannel/42</code>.", cancelKeyboard());
+  if (campaignType === "reactions" || campaignType === "views") {
+    return sendMessage(env, chatId, "Step 2 of 6: send the post link.\n\nAdd <b>@dragon_promotion_bot</b> as an admin of the channel first, then send a link like <code>t.me/yourchannel/42</code>.", cancelKeyboard());
   }
   if (campaignType === "bot") {
     return sendMessage(env, chatId, "Step 2 of 6: send the bot link, for example <code>t.me/YourBot</code> or <code>@YourBot</code>.\n\nUsers will start your bot and submit a screenshot. No admin rights are needed.", cancelKeyboard());
@@ -444,9 +444,10 @@ async function createCampaign(env, chatId, user) {
 
   let username = null, postId = null;
   const isReaction = d.campaign_type === "reactions";
+  const isView = d.campaign_type === "views";
   const isProofKind = d.campaign_type === "bot" || d.campaign_type === "miniapp";
 
-  if (isReaction) {
+  if (isReaction || isView) {
     const parsed = parsePostDestination(d.destination);
     if (!parsed) return sendMessage(env, chatId, "❌ Invalid post link.", promoKeyboard());
     username = parsed.chat_username; postId = parsed.post_id;
@@ -478,6 +479,7 @@ async function createCampaign(env, chatId, user) {
 
     let taskTitle, taskKind;
     if (isReaction) { taskTitle = "React to @" + username + " post " + postId; taskKind = "reaction"; }
+    else if (isView) { taskTitle = "View @" + username + " post " + postId; taskKind = "view"; }
     else if (d.campaign_type === "bot") { taskTitle = "Start @" + username; taskKind = "bot_start"; }
     else if (d.campaign_type === "miniapp") { taskTitle = "Use @" + username + " Mini App"; taskKind = "miniapp_action"; }
     else { taskTitle = "Join @" + username; taskKind = "join"; }
@@ -575,6 +577,7 @@ async function listCampaigns(env, chatId, user, title, withCancel = false) {
 function pricingText() {
   return "💲 <b>Campaign pricing</b>\n\n" +
     "Channel or group members: 750 DRAGON each\n" +
+    "Post Views: 150 DRAGON each\n" +
     "Post reactions: 250 DRAGON each\n" +
     "Bot start: 2,500 DRAGON each\n" +
     "Mini App action: 3,000 DRAGON each\n" +
@@ -627,7 +630,7 @@ async function handleDraftText(env, chatId, user, draft, text) {
     const normalized = validateDestination(draft.campaign_type, text);
     if (!normalized) return sendMessage(env, chatId, "❌ Invalid link.", cancelKeyboard());
 
-    if (draft.campaign_type === "reactions") {
+    if (draft.campaign_type === "reactions" || draft.campaign_type === "views") {
       const parsed = parsePostDestination(normalized);
       if (!parsed) return sendMessage(env, chatId, "❌ Send a post link like t.me/yourchannel/42", cancelKeyboard());
       if (!(await botIsAdminIn(env, normalized))) return sendMessage(env, chatId, "❌ Bot is not admin.", cancelKeyboard());
