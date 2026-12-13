@@ -2,210 +2,221 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DRAGON Admin</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>DRAGON Admin Panel</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-  body { font-family: system-ui, sans-serif; background: #0b1020; color: #e5e7eb; margin: 0; padding: 0 0 70px; }
-  header { background: #111827; padding: 14px; text-align: center; font-weight: bold; position: sticky; top: 0; }
-  main { padding: 12px; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .card { background: #1f2937; border-radius: 12px; padding: 12px; margin-bottom: 10px; }
-  .k { font-size: 12px; color: #9ca3af; }
-  .v { font-size: 18px; font-weight: bold; margin-top: 4px; }
-  .row { border-bottom: 1px solid #374151; padding: 8px 0; font-size: 14px; }
-  input, select { width: 100%; box-sizing: border-box; background: #111827; color: #fff; border: 1px solid #374151; border-radius: 8px; padding: 10px; margin: 6px 0; font-size: 15px; }
-  button { background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 10px 14px; font-size: 15px; width: 100%; margin-top: 6px; }
-  button.danger { background: #b91c1c; }
-  button.small { width: auto; padding: 6px 10px; font-size: 13px; margin-right: 6px; }
-  nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; background: #111827; }
-  nav button { width: 20%; border-radius: 0; margin: 0; padding: 12px 2px; font-size: 12px; background: #111827; }
-  nav button.on { background: #2563eb; }
-  .err { color: #f87171; }
-  .hint { font-size: 12px; color: #9ca3af; margin-top: 4px; }
+  :root { --bg: #111827; --card: #1f2937; --text: #f9fafb; --primary: #3b82f6; --danger: #ef4444; --success: #10b981; }
+  body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 16px; padding-bottom: 80px; }
+  h2 { font-size: 20px; margin: 0 0 16px 0; text-align: center; color: #60a5fa; }
+  .tabs { display: flex; overflow-x: auto; gap: 8px; margin-bottom: 16px; padding-bottom: 4px; scrollbar-width: none; }
+  .tab { background: var(--card); padding: 8px 16px; border-radius: 20px; font-size: 14px; cursor: pointer; white-space: nowrap; }
+  .tab.active { background: var(--primary); color: white; }
+  .card { background: var(--card); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+  .stat { background: var(--card); padding: 16px; border-radius: 12px; text-align: center; }
+  .stat h3 { margin: 0 0 8px 0; font-size: 12px; color: #9ca3af; text-transform: uppercase; }
+  .stat p { margin: 0; font-size: 24px; font-weight: bold; }
+  input, textarea { width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid #374151; color: white; padding: 12px; border-radius: 8px; margin-bottom: 12px; font-family: inherit; }
+  button { width: 100%; padding: 12px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 14px; }
+  .btn-blue { background: var(--primary); color: white; }
+  .btn-green { background: var(--success); color: white; }
+  .btn-red { background: var(--danger); color: white; }
+  .btn-sm { padding: 8px; font-size: 12px; width: auto; }
+  .flex { display: flex; gap: 8px; }
+  .list-item { border-bottom: 1px solid #374151; padding: 12px 0; }
+  .list-item:last-child { border-bottom: none; }
+  .hidden { display: none; }
 </style>
 </head>
 <body>
-<header>🛡 DRAGON ADMIN CONTROL CENTER</header>
-<main id="app">Loading...</main>
-<nav>
-  <button data-view="overview" class="on" onclick="go('overview')">Overview</button>
-  <button data-view="users" onclick="go('users')">Users</button>
-  <button data-view="campaigns" onclick="go('campaigns')">Campaigns</button>
-  <button data-view="reports" onclick="go('reports')">Reports</button>
-  <button data-view="audit" onclick="go('audit')">Audit</button>
-</nav>
+
+<h2>🛡 DRAGON Admin</h2>
+
+<div class="tabs">
+  <div class="tab active" onclick="switchTab('dash', this)">Dashboard</div>
+  <div class="tab" onclick="switchTab('submissions', this)">Proofs</div>
+  <div class="tab" onclick="switchTab('reports', this)">Reports</div>
+  <div class="tab" onclick="switchTab('users', this)">Users</div>
+  <div class="tab" onclick="switchTab('broadcast', this)">Broadcast</div>
+</div>
+
+<div id="tab-dash">
+  <div class="grid">
+    <div class="stat"><h3>Total Users</h3><p id="stat-users">-</p></div>
+    <div class="stat"><h3>Pending Proofs</h3><p id="stat-pending">-</p></div>
+    <div class="stat"><h3>Open Reports</h3><p id="stat-reports">-</p></div>
+    <div class="stat"><h3>Active Campaigns</h3><p id="stat-campaigns">-</p></div>
+  </div>
+</div>
+
+<div id="tab-submissions" class="hidden">
+  <h3 style="font-size:16px;">Pending Proofs</h3>
+  <div id="submissions-list"></div>
+</div>
+
+<div id="tab-reports" class="hidden">
+  <h3 style="font-size:16px;">Open Reports</h3>
+  <div id="reports-list"></div>
+</div>
+
+<div id="tab-users" class="hidden">
+  <input type="text" id="user-search" placeholder="Search Telegram ID or username..." onkeyup="searchUsers()">
+  <div id="users-list"></div>
+</div>
+
+<div id="tab-broadcast" class="hidden">
+  <h3 style="font-size:16px;">Broadcast Text / Link</h3>
+  <textarea id="bc-text" rows="5" placeholder="Enter message (supports HTML)..."></textarea>
+  <button class="btn-blue" onclick="sendBroadcast()">Send to All Users</button>
+  <p style="font-size:12px;color:#9ca3af;margin-top:16px;text-align:center;">To send an image with caption, send `/broadcast` to the bot.</p>
+</div>
+
 <script>
-const tg = window.Telegram && window.Telegram.WebApp;
-if (tg) { tg.ready(); tg.expand(); }
-const initData = tg ? tg.initData : "";
-const app = document.getElementById("app");
-function esc(s) {
-  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-function fmt(n) { return Number(n || 0).toLocaleString(); }
-function showLoading() { app.innerHTML = '<div class="card">Loading...</div>'; }
-function showError(e) { app.innerHTML = '<div class="card err">❌ ' + esc(e.message) + '</div>'; }
-async function api(path, options = {}) {
-  const res = await fetch(path, {
-    method: options.method || "GET",
-    headers: { "X-Telegram-Init-Data": initData, "Content-Type": "application/json" },
-    body: options.body ? JSON.stringify(options.body) : undefined
-  });
-  let data = {};
-  try { data = await res.json(); } catch (e) {}
-  if (!res.ok) throw new Error(data.error || ("Error " + res.status));
-  return data;
-}
-const views = { overview, users, campaigns, reports, audit };
-function go(name) {
-  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.view === name));
-  views[name]();
-}
-async function overview() {
-  showLoading();
-  try {
-    const s = await api("/admin-api/overview");
-    const cards = [
-      ["Total users", s.totalUsers], ["Active users", s.activeUsers],
-      ["Suspended users", s.suspendedUsers], ["DRAGON credited", s.dragonCredited],
-      ["DRAGON debited", s.dragonDebited], ["DRAGON available (all)", s.dragonAvailable],
-      ["Active campaigns", s.activeCampaigns], ["Pending campaigns", s.pendingCampaigns],
-      ["Verified ad rewards", s.adCompletions], ["Referrals", s.referrals],
-      ["Provider callbacks", s.providerCallbacks ?? s.monetagCallbacks]
-    ];
-    app.innerHTML = '<div class="grid">' + cards.map(([k, v]) =>
-      '<div class="card"><div class="k">' + k + '</div><div class="v">' + fmt(v) + '</div></div>'
-    ).join("") + '</div>';
-  } catch (e) { showError(e); }
-}
-function users() {
-  app.innerHTML =
-    '<div class="card"><input id="q" placeholder="Telegram ID or @username">' +
-    '<button onclick="runSearch()">Search</button></div><div id="list"></div>';
-  runSearch();
-}
-async function runSearch() {
-  const q = document.getElementById("q").value;
-  const list = document.getElementById("list");
-  list.innerHTML = "Loading...";
-  try {
-    const data = await api("/admin-api/users?q=" + encodeURIComponent(q));
-    if (!data.results.length) { list.innerHTML = '<div class="card">No users found.</div>'; return; }
-    list.innerHTML = data.results.map(u =>
-      '<div class="card" onclick="openUser(\'' + esc(u.telegram_id) + '\')">' +
-      '<b>' + esc(u.first_name || "(no name)") + '</b> @' + esc(u.username || "-") +
-      '<div class="k">ID ' + esc(u.telegram_id) + ' · ' + esc(u.status || "active") + '</div></div>'
-    ).join("");
-  } catch (e) { list.innerHTML = '<div class="card err">❌ ' + esc(e.message) + '</div>'; }
-}
-async function openUser(id) {
-  showLoading();
-  try {
-    const d = await api("/admin-api/user?id=" + encodeURIComponent(id));
-    const u = d.user;
-    const suspended = u.status === "suspended";
-    const ledgerRows = d.ledger.map(l =>
-      '<div class="row">' + (l.amount > 0 ? "+" : "") + fmt(l.amount) + ' · ' + esc(l.description) +
-      '<div class="k">' + esc(l.created_at) + '</div></div>'
-    ).join("") || '<div class="k">No entries.</div>';
-    const refRows = d.referrals.map(r =>
-      '<div class="row">' + esc(r.referred_id) + '<div class="k">' + esc(r.created_at) + '</div></div>'
-    ).join("") || '<div class="k">None.</div>';
-    app.innerHTML =
-      '<div class="card"><b>' + esc(u.first_name || "") + '</b> @' + esc(u.username || "-") +
-      '<div class="k">ID ' + esc(u.telegram_id) + ' · Joined ' + esc(u.joined_at) + '</div>' +
-      '<div class="k">Status: <b>' + esc(u.status || "active") + '</b></div></div>' +
-      '<div class="grid">' +
-        '<div class="card"><div class="k">Available DRAGON</div><div class="v">' + fmt(d.balance.available) + '</div></div>' +
-        '<div class="card"><div class="k">Test credits</div><div class="v">' + fmt(d.balance.test_credits) + '</div></div>' +
-      '</div>' +
-      '<div class="card"><b>Balance adjustment</b>' +
-        '<select id="dir"><option value="credit">Credit (add)</option><option value="debit">Debit (remove)</option></select>' +
-        '<input id="amt" type="number" min="1" step="1" placeholder="Whole DRAGON amount">' +
-        '<div class="hint">No limit for admin credits.</div>' +
-        '<input id="areason" placeholder="Reason (required, at least 5 characters)">' +
-        '<button onclick="adjust(\'' + esc(u.telegram_id) + '\')">Apply adjustment</button></div>' +
-      '<div class="card"><b>Suspend or reactivate</b>' +
-        '<input id="reason" placeholder="Reason (required, at least 5 characters)">' +
-        '<button class="' + (suspended ? "" : "danger") + '" onclick="changeStatus(\'' + esc(u.telegram_id) + '\', \'' + (suspended ? "reactivate" : "suspend") + '\')">' +
-        (suspended ? "Reactivate account" : "Suspend account") + '</button></div>' +
-      '<div class="card"><b>Recent ledger</b>' + ledgerRows + '</div>' +
-      '<div class="card"><b>Referrals (' + d.referrals.length + ')</b>' + refRows + '</div>' +
-      '<button onclick="go(\'users\')">⬅ Back to search</button>';
-  } catch (e) { showError(e); }
-}
-async function changeStatus(id, action) {
-  const reason = document.getElementById("reason").value.trim();
-  if (reason.length < 5) { alert("Reason must be at least 5 characters."); return; }
-  if (!confirm((action === "suspend" ? "Suspend" : "Reactivate") + " user " + id + "?")) return;
-  try { await api("/admin-api/status", { method: "POST", body: { id, action, reason } }); alert("Saved."); openUser(id); } catch (e) { alert(e.message); }
-}
-async function adjust(id) {
-  const direction = document.getElementById("dir").value;
-  const amount = Number(document.getElementById("amt").value);
-  const reason = document.getElementById("areason").value.trim();
-  if (!Number.isInteger(amount) || amount <= 0) { alert("Enter a whole number above 0."); return; }
-  if (reason.length < 5) { alert("Reason must be at least 5 characters."); return; }
-  if (!confirm((direction === "credit" ? "Credit " : "Debit ") + fmt(amount) + " DRAGON for user " + id + "?\n\nReason: " + reason)) return;
-  try {
-    const r = await api("/admin-api/adjust", { method: "POST", body: { id, direction, amount, reason } });
-    alert("Done. Previous: " + fmt(r.previous) + " · New balance: " + fmt(r.new));
-    openUser(id);
-  } catch (e) { alert(e.message); }
-}
-async function campaigns() {
-  showLoading();
-  try {
-    const d = await api("/admin-api/campaigns");
-    app.innerHTML = d.results.length
-      ? d.results.map(c =>
-          '<div class="card"><b>#' + c.id + '</b> ' + esc(c.campaign_type) +
-          '<div class="k">Advertiser ' + esc(c.advertiser_id) + ' · ' + esc(c.status) + '</div>' +
-          '<div>' + esc(c.destination) + '</div>' +
-          '<div class="k">Quantity ' + fmt(c.quantity) + ' · Cost ' + fmt(c.total_cost) + ' DRAGON</div></div>'
-        ).join("")
-      : '<div class="card">No campaigns yet.</div>';
-  } catch (e) { showError(e); }
-}
-async function reports() {
-  showLoading();
-  try {
-    const d = await api("/admin-api/reports");
-    if (!d.results.length) { app.innerHTML = '<div class="card">No reports yet.</div>'; return; }
-    app.innerHTML = d.results.map(r =>
-      '<div class="card"><b>Report #' + r.id + '</b> · ' + esc(r.status) +
-      '<div class="k">Task ' + esc(r.task_id) + ' · Reporter @' + esc(r.reporter_username || "") + ' (' + esc(r.reporter_id) + ')</div>' +
-      '<div><a href="' + esc(r.post_url) + '" target="_blank" style="color:#60a5fa">' + esc(r.post_url) + '</a></div>' +
-      '<div class="k">' + esc(r.created_at) + '</div>' +
-      '<div style="margin-top:8px"><button class="small" onclick="resolveReport(' + r.id + ',\'resolved\')">Mark Resolved</button>' +
-      '<button class="small danger" onclick="resolveReport(' + r.id + ',\'dismissed\')">Dismiss</button></div></div>'
-    ).join("");
-  } catch (e) { showError(e); }
-}
-async function resolveReport(id, status) {
-  if (!confirm("Update report #" + id + " to " + status + "?")) return;
-  try { await api("/admin-api/reports/resolve", { method: "POST", body: { id, status } }); alert("Saved."); reports(); } catch (e) { alert(e.message); }
-}
-async function audit() {
-  showLoading();
-  try {
-    const d = await api("/admin-api/audit");
-    app.innerHTML = d.results.length
-      ? d.results.map(a =>
-          '<div class="card"><b>' + esc(a.action) + '</b> · ' + esc(a.target) +
-          '<div class="k">' + esc(a.previous_value) + ' → ' + esc(a.new_value) + '</div>' +
-          '<div class="k">Reason: ' + esc(a.reason) + '</div>' +
-          '<div class="k">By ' + esc(a.admin_id) + ' · ' + esc(a.created_at) + '</div></div>'
-        ).join("")
-      : '<div class="card">No audit records yet.</div>';
-  } catch (e) { showError(e); }
-}
-if (!initData) {
-  app.innerHTML = '<div class="card err">Open this panel from the 🛡 Open Admin Panel button in the bot.</div>';
-} else {
-  go("overview");
-}
+  const tg = window.Telegram.WebApp;
+  tg.ready(); tg.expand();
+  const initData = tg.initData;
+
+  async function api(path, body) {
+    const res = await fetch(path, {
+      method: body ? "POST" : "GET",
+      headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Error");
+    return data;
+  }
+
+  function switchTab(tab, el) {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    if (el) el.classList.add('active');
+    document.querySelectorAll('[id^="tab-"]').forEach(t => t.classList.add('hidden'));
+    document.getElementById('tab-' + tab).classList.remove('hidden');
+    
+    if (tab === 'dash') loadDash();
+    if (tab === 'submissions') loadSubmissions();
+    if (tab === 'reports') loadReports();
+  }
+
+  async function loadDash() {
+    try {
+      const d = await api('/admin-api/overview');
+      document.getElementById('stat-users').textContent = d.totalUsers;
+      document.getElementById('stat-pending').textContent = d.pendingSubmissions;
+      document.getElementById('stat-reports').textContent = d.openReports;
+      document.getElementById('stat-campaigns').textContent = d.activeCampaigns;
+    } catch(e) { console.error(e); }
+  }
+
+  async function loadSubmissions() {
+    const list = document.getElementById('submissions-list');
+    list.innerHTML = 'Loading...';
+    try {
+      const d = await api('/admin-api/submissions?status=pending');
+      if (!d.results || !d.results.length) { list.innerHTML = '<p style="text-align:center;color:#9ca3af;">No pending proofs.</p>'; return; }
+      
+      list.innerHTML = d.results.map(s => `
+        <div class="card">
+          <div class="list-item">
+            <b>Task #${s.task_id}:</b> ${s.title} (${s.reward} DRAGON)
+            <div style="font-size:12px;color:#9ca3af;margin-top:4px;">User: ${s.telegram_id}</div>
+            <div class="flex" style="margin-top:12px;">
+              <button class="btn-green btn-sm" onclick="approveSub(${s.id})">Approve</button>
+              <button class="btn-red btn-sm" onclick="rejectSub(${s.id})">Reject</button>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    } catch(e) { list.innerHTML = 'Error: ' + e.message; }
+  }
+
+  async function approveSub(id) {
+    if (!confirm("Approve this proof?")) return;
+    try { await api('/admin-api/submissions/approve', { id }); loadSubmissions(); } catch(e) { alert(e.message); }
+  }
+
+  async function rejectSub(id) {
+    const reason = prompt("Enter rejection reason:");
+    if (!reason) return;
+    try { await api('/admin-api/submissions/reject', { id, reason }); loadSubmissions(); } catch(e) { alert(e.message); }
+  }
+
+  async function loadReports() {
+    const list = document.getElementById('reports-list');
+    list.innerHTML = 'Loading...';
+    try {
+      const d = await api('/admin-api/reports');
+      if (!d.results || !d.results.length) { list.innerHTML = '<p style="text-align:center;color:#9ca3af;">No open reports.</p>'; return; }
+      
+      list.innerHTML = d.results.map(r => `
+        <div class="card">
+          <div class="list-item">
+            <b>Task #${r.task_id}:</b> ${r.title}
+            <div style="font-size:12px;color:#9ca3af;">By: ${r.reporter_id}</div>
+            <div style="background:#374151;padding:8px;border-radius:8px;margin-top:8px;font-size:14px;">${r.reason}</div>
+            <div class="flex" style="margin-top:12px;">
+              <button class="btn-red btn-sm" onclick="pauseTask(${r.id})">Pause Task</button>
+              <button class="btn-blue btn-sm" onclick="dismissReport(${r.id})">Dismiss</button>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    } catch(e) { list.innerHTML = 'Error: ' + e.message; }
+  }
+
+  async function pauseTask(id) {
+    if (!confirm("Pause this campaign?")) return;
+    try { await api('/admin-api/reports/pause', { id }); loadReports(); } catch(e) { alert(e.message); }
+  }
+
+  async function dismissReport(id) {
+    try { await api('/admin-api/reports/dismiss', { id }); loadReports(); } catch(e) { alert(e.message); }
+  }
+
+  async function searchUsers() {
+    const q = document.getElementById('user-search').value;
+    if (q.length < 2) return;
+    const list = document.getElementById('users-list');
+    list.innerHTML = 'Searching...';
+    try {
+      const d = await api('/admin-api/users?q=' + q);
+      if (!d.results || !d.results.length) { list.innerHTML = '<p style="text-align:center;color:#9ca3af;">No users found.</p>'; return; }
+      list.innerHTML = d.results.map(u => `
+        <div class="card" onclick="manageUser('${u.telegram_id}')">
+          <div style="font-weight:bold;">${u.first_name} (@${u.username})</div>
+          <div style="font-size:12px;color:#9ca3af;">ID: ${u.telegram_id} | ${u.status}</div>
+        </div>
+      `).join('');
+    } catch(e) { list.innerHTML = 'Error: ' + e.message; }
+  }
+
+  async function manageUser(id) {
+    try {
+      const d = await api('/admin-api/user?id=' + id);
+      const amountStr = prompt(`User: ${d.user.first_name}\nBalance: ${d.balance.available} DRAGON\n\nEnter amount (e.g. 500 or -500):`);
+      if (!amountStr) return;
+      const amount = Number(amountStr);
+      if (isNaN(amount) || amount === 0) return alert("Invalid.");
+      const reason = prompt("Reason:");
+      if (!reason) return;
+      await api('/admin-api/adjust', { id, amount: Math.abs(amount), direction: amount > 0 ? 'credit' : 'debit', reason });
+      alert("Balance updated!"); searchUsers();
+    } catch(e) { alert(e.message); }
+  }
+
+  async function sendBroadcast() {
+    const text = document.getElementById('bc-text').value;
+    if (!text) return alert("Enter text first.");
+    if (!confirm("Send this broadcast to ALL users?")) return;
+    try {
+      await api('/admin-api/broadcast', { text });
+      alert("Broadcast sent!");
+      document.getElementById('bc-text').value = '';
+    } catch(e) { alert(e.message); }
+  }
+
+  loadDash();
 </script>
 </body>
 </html>
