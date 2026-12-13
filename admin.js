@@ -234,7 +234,6 @@ export async function handleAdminApi(request, env) {
       return Response.json({ user, balance: balance || { available: 0 } });
     }
 
-    // RESTORED: Suspend / Reactivate User
     if (path === "/admin-api/status" && request.method === "POST") {
       const body = await request.json();
       const id = String(body.id || "");
@@ -249,12 +248,18 @@ export async function handleAdminApi(request, env) {
       if (!current) return Response.json({ error: "User not found" }, { status: 404 });
 
       await env.DB.prepare(`UPDATE users SET status = ? WHERE telegram_id = ?`).bind(next, id).run();
-      await writeAudit(env, adminId, body.action, id, current.status, next, reason);
+      
+      // PARDON LOGIC: If reactivating, remove the block and stop warnings
+      if (next === "active") {
+        await env.DB.prepare(`UPDATE users SET earn_block_until = 0 WHERE telegram_id = ?`).bind(id).run();
+        await env.DB.prepare(`UPDATE membership_watch SET status = 'pardoned' WHERE telegram_id = ? AND status = 'failed'`).bind(id).run();
+        await send(env, id, "✅ Your account has been reactivated by support. You can now earn again.");
+      }
 
+      await writeAudit(env, adminId, body.action, id, current.status, next, reason);
       return Response.json({ ok: true, status: next });
     }
 
-    // Credit / Debit Balance
     if (path === "/admin-api/adjust" && request.method === "POST") {
       const body = await request.json();
       const id = String(body.id || "").trim();
@@ -310,7 +315,6 @@ export async function handleAdminApi(request, env) {
       return Response.json({ ok: true });
     }
 
-    // Broadcast API
     if (path === "/admin-api/broadcast" && request.method === "POST") {
       const { target, text, photo_url } = await request.json();
       if (!text && !photo_url) return bad("Text or Image URL required.");
@@ -339,7 +343,7 @@ export async function handleAdminApi(request, env) {
             });
           }
           sent++;
-          await new Promise(r => setTimeout(r, 50)); // Rate limit
+          await new Promise(r => setTimeout(r, 50));
         } catch (e) {}
       }
       return Response.json({ ok: true, sent });
