@@ -1,7 +1,6 @@
 import { handleAdminMessage, handleAdminApi, handleAdminCallback, sweepExpiredSubmissions } from "./admin.js";
 import { showEarnMenu, showCategory, checkTask, recordReaction } from "./tasks.js";
 import { runMembershipSweep } from "./membership.js";
-import { handleViewCallback } from "./viewflow.js";
 import { recordChatMember } from "./broadcast.js";
 import { startAdSession, markClientComplete, providerPostback, AD_REWARD } from "./ads.js";
 import { 
@@ -17,8 +16,6 @@ const OWNER_ID = "8323896060";
 const SUBSCRIBER_MIN_QTY = 50;
 const QTY_PRESETS = [50, 100, 250, 500, 1000];
 
-// kind: publishable = live in Earn. reaction = verified via webhook.
-// bot / miniapp = proof screenshot uploaded by user, reviewed within 12h.
 const CAMPAIGN_TYPES = {
   channel:  { label: "📢 Channel Promotion",  kind: "publishable", unit: 750 },
   group:    { label: "👥 Group Promotion",    kind: "publishable", unit: 750 },
@@ -40,25 +37,17 @@ const MENU = {
 const fmt = n => Number(n || 0).toLocaleString();
 
 function esc(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+  return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 async function telegram(env, method, data) {
-  const response = await fetch(
-    `https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data)
-    }
-  );
+  const response = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data)
+  });
   const result = await response.json();
-  if (!result.ok) {
-    console.log("TELEGRAM ERROR", method, JSON.stringify(result));
-  }
+  if (!result.ok) console.log("TELEGRAM ERROR", method, JSON.stringify(result));
   return result;
 }
 
@@ -68,8 +57,7 @@ async function sendMessage(env, chatId, text, keyboard = null) {
   return telegram(env, "sendMessage", data);
 }
 
-// ---------- SIGNED AD LINK (fallback when Telegram does not pass the login) ----------
-
+// ---------- SIGNED AD LINK ----------
 async function hmacHex(key, message) {
   const enc = new TextEncoder();
   const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -112,10 +100,7 @@ function promoKeyboard() {
   return {
     inline_keyboard: [
       [{ text: "➕ Create New Campaign", callback_data: "promo_new" }],
-      [
-        { text: "📋 My Campaigns", callback_data: "promo_mine" },
-        { text: "💲 Campaign Pricing", callback_data: "promo_pricing" }
-      ],
+      [{ text: "📋 My Campaigns", callback_data: "promo_mine" }, { text: "💲 Campaign Pricing", callback_data: "promo_pricing" }],
       [{ text: "🧾 Promotion History", callback_data: "promo_history" }],
       [{ text: "⬅️ Back to Main Menu", callback_data: "menu" }]
     ]
@@ -189,8 +174,94 @@ async function getBalance(env, userId) {
   return env.DB.prepare(`SELECT available, test_credits, reserved FROM balances WHERE telegram_id = ?`).bind(String(userId)).first();
 }
 
-// ---------- PROMOTE ----------
+// ---------- VIEWS LOGIC (Merged from views.js) ----------
+const VIEW_WAIT_SEC = 15;
 
+async function liveViewTasks(env) {
+  const rows = await env.DB.prepare(`
+    SELECT t.id, t.title, t.chat_username, t.reward, t.message_id
+    FROM tasks t
+    JOIN campaigns c ON c.id = t.campaign_id
+    JOIN campaign_reserves r ON r.campaign_id = c.id
+    WHERE t.status = 'active' AND t.kind = 'view'
+      AND c.status = 'active' AND r.status = 'active'
+      AND r.spent + t.reward <= r.reserved
+    ORDER BY t.id DESC LIMIT 20
+  `).all();
+  return rows.results || [];
+}
+
+async function handleViewCallback(env, chatId, user, data) {
+  const uid = String(user.id);
+
+  if (data === "earn_views") {
+    const tasks = await liveViewTasks(env);
+    const open = [];
+    for (const t of tasks) {
+      const done = await env.DB.prepare(`SELECT 1 FROM view_claims WHERE task_id = ? AND telegram_id = ?`).bind(t.id, uid).first();
+      if (!done) open.push(t);
+    }
+    if (!open.length) return sendMessage(env, chatId, "No view tasks available right now.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "earn_back" }]] });
+
+    const buttons = open.map(v => [{ text: `+${v.reward} · ${v.title}`, callback_data: `view_start_${v.id}` }]);
+    return sendMessage(env, chatId, "👁 <b>Views</b>\n\nOpen the post, stay in the channel for at least <b>15 seconds</b>, then come back and tap Claim.", { inline_keyboard: [...buttons, [{ text: "⬅️ Back", callback_data: "earn_back" }]] });
+  }
+
+  if (data.startsWith("view_start_")) {
+    const taskId = Number(data.replace("view_start_", ""));
+    const task = await env.DB.prepare(`SELECT id, title, chat_username, reward, message_id FROM tasks WHERE id = ? AND kind = 'view' AND status = 'active'`).bind(taskId).first();
+    if (!task) return sendMessage(env, chatId, "❌ Task unavailable.");
+
+    await env.DB.prepare(`INSERT OR REPLACE INTO view_attempts (telegram_id, task_id, started_at) VALUES (?, ?, strftime('%s','now'))`).bind(uid, taskId).run();
+
+    return sendMessage(env, chatId, `👁 <b>${esc(task.title)}</b>\n\nOpen the post below and stay in the channel for <b>15 seconds</b>, then tap <b>I'm Back</b>.`, {
+      inline_keyboard: [
+        [{ text: "📖 Open Post", url: `https://t.me/${task.chat_username}/${task.message_id}` }],
+        [{ text: "✅ I'm Back", callback_data: `view_claim_${taskId}` }],
+        [{ text: "⬅️ Cancel", callback_data: "earn_views" }]
+      ]
+    });
+  }
+
+  if (data.startsWith("view_claim_")) {
+    const taskId = Number(data.replace("view_claim_", ""));
+    const attempt = await env.DB.prepare(`SELECT started_at FROM view_attempts WHERE telegram_id = ? AND task_id = ?`).bind(uid, taskId).first();
+    if (!attempt) return sendMessage(env, chatId, "Tap the task first to start the timer.");
+
+    const elapsed = Math.floor(Date.now() / 1000) - Number(attempt.started_at);
+    if (elapsed < VIEW_WAIT_SEC) {
+      await env.DB.prepare(`DELETE FROM view_attempts WHERE telegram_id = ? AND task_id = ?`).bind(uid, taskId).run();
+      return sendMessage(env, chatId, `⏱ You came back after only <b>${elapsed}s</b>. You must stay at least <b>15 seconds</b>.\n\nThe timer has been reset. Tap to try again.`, { inline_keyboard: [[{ text: "🔁 Try Again", callback_data: `view_start_${taskId}` }]] });
+    }
+
+    const claimed = await env.DB.prepare(`SELECT 1 FROM view_claims WHERE telegram_id = ? AND task_id = ?`).bind(uid, taskId).first();
+    if (claimed) return sendMessage(env, chatId, "✅ You already claimed this task.");
+
+    const task = await env.DB.prepare(`SELECT id, title, chat_username, reward, message_id, campaign_id FROM tasks WHERE id = ?`).bind(taskId).first();
+    if (!task) return sendMessage(env, chatId, "❌ Task unavailable.");
+
+    const reserve = await env.DB.prepare(`SELECT advertiser_id, reserved, spent FROM campaign_reserves WHERE campaign_id = ? AND status = 'active'`).bind(task.campaign_id).first();
+    if (!reserve || reserve.spent + task.reward > reserve.reserved) return sendMessage(env, chatId, "This campaign has no funds left.");
+    if (String(reserve.advertiser_id) === uid) return sendMessage(env, chatId, "You cannot complete your own campaign.");
+
+    const reward = Number(task.reward);
+    const spend = await env.DB.prepare(`UPDATE campaign_reserves SET spent = spent + ? WHERE campaign_id = ? AND status = 'active' AND spent + ? <= reserved`).bind(reward, task.campaign_id, reward).run();
+    if (!spend.meta || spend.meta.changes !== 1) return sendMessage(env, chatId, "This campaign has no funds left.");
+
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO view_claims (task_id, campaign_id, telegram_id, post_id) VALUES (?, ?, ?, ?)`).bind(taskId, task.campaign_id, uid, String(task.message_id)),
+      env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(uid),
+      env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(reward, uid),
+      env.DB.prepare(`UPDATE balances SET reserved = reserved - ? WHERE telegram_id = ?`).bind(reward, String(reserve.advertiser_id)),
+      env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(uid, reward, "View reward: " + task.title),
+      env.DB.prepare(`DELETE FROM view_attempts WHERE telegram_id = ? AND task_id = ?`).bind(uid, taskId)
+    ]);
+
+    return sendMessage(env, chatId, `✅ Reward credited: +${reward} DRAGON`, { inline_keyboard: [[{ text: "👁 More Views", callback_data: "earn_views" }]] });
+  }
+}
+
+// ---------- PROMOTE ----------
 function validateDestination(type, raw) {
   const text = String(raw || "").trim();
   if (type === "channel" || type === "group") {
@@ -288,25 +359,13 @@ async function startCampaign(env, chatId, user) {
 
 async function askDestination(env, chatId, campaignType) {
   if (campaignType === "reactions") {
-    return sendMessage(env, chatId,
-      "Step 2 of 6: send the post link for reactions.\n\n" +
-      "Add <b>@dragon_promotion_bot</b> as an admin of the channel first, then send a link like <code>t.me/yourchannel/42</code>.",
-      cancelKeyboard()
-    );
+    return sendMessage(env, chatId, "Step 2 of 6: send the post link for reactions.\n\nAdd <b>@dragon_promotion_bot</b> as an admin of the channel first, then send a link like <code>t.me/yourchannel/42</code>.", cancelKeyboard());
   }
   if (campaignType === "bot") {
-    return sendMessage(env, chatId,
-      "Step 2 of 6: send the bot link, for example <code>t.me/YourBot</code> or <code>@YourBot</code>.\n\n" +
-      "Users will start your bot and submit a screenshot. No admin rights are needed.",
-      cancelKeyboard()
-    );
+    return sendMessage(env, chatId, "Step 2 of 6: send the bot link, for example <code>t.me/YourBot</code> or <code>@YourBot</code>.\n\nUsers will start your bot and submit a screenshot. No admin rights are needed.", cancelKeyboard());
   }
   if (campaignType === "miniapp") {
-    return sendMessage(env, chatId,
-      "Step 2 of 6: send the Mini App link, for example <code>t.me/YourBot/appname</code>.\n\n" +
-      "Users will open the Mini App and submit screenshots of the screens you describe. No admin rights are needed.",
-      cancelKeyboard()
-    );
+    return sendMessage(env, chatId, "Step 2 of 6: send the Mini App link, for example <code>t.me/YourBot/appname</code>.\n\nUsers will open the Mini App and submit screenshots of the screens you describe. No admin rights are needed.", cancelKeyboard());
   }
 
   const place = campaignType === "channel" ? "channel" : "group";
@@ -324,10 +383,7 @@ async function askDestination(env, chatId, campaignType) {
 }
 
 async function askDescription(env, chatId) {
-  return sendMessage(env, chatId,
-    "Step 3 of 6: describe what users will receive or do (5 to 300 characters).\n\nFor Bot or Mini App campaigns, write clearly what the user must do.",
-    cancelKeyboard()
-  );
+  return sendMessage(env, chatId, "Step 3 of 6: describe what users will receive or do (5 to 300 characters).\n\nFor Bot or Mini App campaigns, write clearly what the user must do.", cancelKeyboard());
 }
 
 async function askQuantity(env, chatId) {
@@ -352,8 +408,7 @@ async function showSummary(env, chatId, user, d) {
     ? { inline_keyboard: [[{ text: "✅ Confirm and Publish", callback_data: "promo_confirm" }], [{ text: "✖️ Cancel Campaign", callback_data: "promo_cancel" }]] }
     : { inline_keyboard: [[{ text: "✖️ Cancel Campaign", callback_data: "promo_cancel" }]] };
 
-  const proofNote = (d.campaign_type === "bot" || d.campaign_type === "miniapp")
-    ? `\nScreenshots attached: ${JSON.parse(d.proofs || "[]").length}` : "";
+  const proofNote = (d.campaign_type === "bot" || d.campaign_type === "miniapp") ? `\nScreenshots attached: ${JSON.parse(d.proofs || "[]").length}` : "";
 
   return sendMessage(env, chatId,
     "🧾 <b>Order summary</b>\n\n" +
@@ -375,9 +430,7 @@ async function createCampaign(env, chatId, user) {
   if (!claimed.meta || claimed.meta.changes !== 1) return sendMessage(env, chatId, "This campaign was already submitted.", promoKeyboard());
 
   const info = CAMPAIGN_TYPES[d.campaign_type];
-  if (!info || (info.kind !== "publishable" && info.kind !== "reaction")) {
-    return sendMessage(env, chatId, "❌ This campaign type cannot be published.", promoKeyboard());
-  }
+  if (!info || (info.kind !== "publishable" && info.kind !== "reaction")) return sendMessage(env, chatId, "❌ This campaign type cannot be published.", promoKeyboard());
 
   const total = Number(d.quantity) * info.unit;
   if (!Number.isInteger(total) || total <= 0) return sendMessage(env, chatId, "❌ Invalid quantity. Start again.", promoKeyboard());
@@ -610,7 +663,6 @@ async function handleDraftText(env, chatId, user, draft, text) {
 }
 
 // ---------- MAIN ACTIONS ----------
-
 async function handleAction(env, chatId, user, action) {
   if (action === "menu") return showHome(env, chatId, user.id);
   if (action === "promote") return showPromoteMenu(env, chatId, user);
@@ -676,7 +728,6 @@ async function handleCallback(env, callback, ctx) {
 
   await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
 
-  // 1. Owner-only Admin callbacks (approvals, broadcast, etc.)
   if (String(user.id) === OWNER_ID && data.startsWith("adm_")) {
     if (await handleAdminCallback(env, chatId, user, data)) return;
   }
@@ -684,7 +735,6 @@ async function handleCallback(env, callback, ctx) {
     if (await handleAdminCallback(env, chatId, user, data)) return;
   }
 
-  // 2. User proof submissions / reports
   if (data.startsWith("proof_send_")) return promptProofUpload(env, chatId, user, data.replace("proof_send_", ""));
   if (data.startsWith("proof_report_")) return promptReport(env, chatId, user, data.replace("proof_report_", ""));
 
@@ -716,12 +766,10 @@ async function handleMessage(env, message) {
   const chatId = message.chat.id;
   const user = message.from;
 
-  // 1. Admin check (handles /admin, /broadcast, reject reasons, and photo broadcasts)
   if (String(user.id) === OWNER_ID) {
     if (await handleAdminMessage(env, message)) return;
   }
 
-  // 2. Photos (Proof uploads)
   if (message.photo && message.photo.length) {
     const photo = message.photo[message.photo.length - 1];
     const uid = String(user.id);
@@ -739,7 +787,6 @@ async function handleMessage(env, message) {
   if (!message.text) return;
   const text = message.text.trim();
 
-  // 3. Report Reasons
   const reportDraft = await env.DB.prepare(`SELECT * FROM user_report_drafts WHERE telegram_id = ?`).bind(String(user.id)).first();
   if (reportDraft && text.length > 0) return receiveReportReason(env, chatId, user, text);
 
@@ -773,7 +820,6 @@ async function handleMessage(env, message) {
 }
 
 // ---------- WEB APP AUTH AND API ----------
-
 async function verifyWebApp(initData, botToken) {
   if (!initData || !botToken) return null;
   const params = new URLSearchParams(initData);
