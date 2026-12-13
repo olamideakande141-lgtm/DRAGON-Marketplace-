@@ -1,7 +1,7 @@
 import { handleAdminMessage, handleAdminApi, handleAdminCallback, sweepExpiredSubmissions } from "./admin.js";
 import { showEarnMenu, showCategory, checkTask, recordReaction } from "./tasks.js";
 import { runMembershipSweep } from "./membership.js";
-import { handleViewCallback } from "./views.js";
+import { handleViewCallback } from "./viewflow.js";
 import { recordChatMember } from "./broadcast.js";
 import { startAdSession, markClientComplete, providerPostback, AD_REWARD } from "./ads.js";
 import { 
