@@ -1,5 +1,5 @@
 // ads.js
-const AD_REWARD = 100;
+export const AD_REWARD = 100;
 
 export async function startAdSession(env, telegramId, sessionId) {
   await env.DB.prepare(`
