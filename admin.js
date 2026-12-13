@@ -220,9 +220,10 @@ export async function handleAdminApi(request, env) {
       });
     }
 
+    // UPDATED: Removed LIMIT 20 so it fetches ALL users (up to 1000 to protect Worker memory)
     if (path === "/admin-api/users" && request.method === "GET") {
       const q = (url.searchParams.get("q") || "").trim().replace(/^@/, "");
-      const rows = await env.DB.prepare(`SELECT telegram_id, username, first_name, joined_at, status FROM users WHERE telegram_id LIKE ? OR username LIKE ? ORDER BY joined_at DESC LIMIT 20`).bind(`%${q}%`, `%${q}%`).all();
+      const rows = await env.DB.prepare(`SELECT telegram_id, username, first_name, joined_at, status FROM users WHERE telegram_id LIKE ? OR username LIKE ? ORDER BY joined_at DESC LIMIT 1000`).bind(`%${q}%`, `%${q}%`).all();
       return Response.json({ results: rows.results || [] });
     }
 
@@ -249,7 +250,6 @@ export async function handleAdminApi(request, env) {
 
       await env.DB.prepare(`UPDATE users SET status = ? WHERE telegram_id = ?`).bind(next, id).run();
       
-      // PARDON LOGIC: If reactivating, remove the block and stop warnings
       if (next === "active") {
         await env.DB.prepare(`UPDATE users SET earn_block_until = 0 WHERE telegram_id = ?`).bind(id).run();
         await env.DB.prepare(`UPDATE membership_watch SET status = 'pardoned' WHERE telegram_id = ? AND status = 'failed'`).bind(id).run();
