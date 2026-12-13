@@ -93,5 +93,5 @@ export async function handleViewCallback(env, chatId, user, data) {
     ]);
 
     return send(env, chatId, `✅ Reward credited: +${reward} DRAGON`, { inline_keyboard: [[{ text: "👁 More Views", callback_data: "earn_views" }]] });
-  }
+ }
 }
