@@ -12,7 +12,8 @@
   .tabs { display: flex; overflow-x: auto; gap: 8px; margin-bottom: 16px; padding-bottom: 4px; scrollbar-width: none; }
   .tab { background: var(--card); padding: 8px 16px; border-radius: 20px; font-size: 14px; cursor: pointer; white-space: nowrap; }
   .tab.active { background: var(--primary); color: white; }
-  .card { background: var(--card); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  .card { background: var(--card); border-radius: 12px; padding: 16px; margin-bottom: 12px; transition: transform 0.1s; cursor: pointer; }
+  .card:active { transform: scale(0.98); }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
   .stat { background: var(--card); padding: 16px; border-radius: 12px; text-align: center; }
   .stat h3 { margin: 0 0 8px 0; font-size: 12px; color: #9ca3af; text-transform: uppercase; }
@@ -27,6 +28,9 @@
   .list-item { border-bottom: 1px solid #374151; padding: 12px 0; }
   .list-item:last-child { border-bottom: none; }
   .hidden { display: none; }
+  .status-badge { font-size: 10px; padding: 2px 6px; border-radius: 4px; font-weight: bold; text-transform: uppercase; }
+  .status-active { background: rgba(16, 185, 129, 0.2); color: #10b981; }
+  .status-suspended { background: rgba(239, 68, 68, 0.2); color: #ef4444; }
 </style>
 </head>
 <body>
@@ -62,8 +66,10 @@
 
 <div id="tab-users" class="hidden">
   <h3 style="font-size:16px;">Manage Users</h3>
-  <input type="text" id="user-search" placeholder="Search Telegram ID or username..." onkeyup="searchUsers()">
-  <div id="users-list"></div>
+  <input type="text" id="user-search" placeholder="Search ID or username (or leave empty to see all)..." onkeyup="searchUsers()">
+  <div id="users-list">
+    <p style="text-align:center;color:#9ca3af;">Loading all users...</p>
+  </div>
 </div>
 
 <div id="tab-broadcast" class="hidden">
@@ -105,6 +111,7 @@
     if (tab === 'dash') loadDash();
     if (tab === 'submissions') loadSubmissions();
     if (tab === 'reports') loadReports();
+    if (tab === 'users') searchUsers(); 
   }
 
   async function loadDash() {
@@ -183,17 +190,27 @@
   }
 
   async function searchUsers() {
-    const q = document.getElementById('user-search').value;
-    if (q.length < 2) return;
+    const q = document.getElementById('user-search').value.trim();
     const list = document.getElementById('users-list');
-    list.innerHTML = 'Searching...';
+    list.innerHTML = '<p style="text-align:center;color:#9ca3af;">Loading...</p>';
     try {
-      const d = await api('/admin-api/users?q=' + q);
-      if (!d.results || !d.results.length) { list.innerHTML = '<p style="text-align:center;color:#9ca3af;">No users found.</p>'; return; }
+      const d = await api('/admin-api/users?q=' + encodeURIComponent(q));
+      if (!d.results || !d.results.length) { 
+        list.innerHTML = '<p style="text-align:center;color:#9ca3af;">No users found.</p>'; 
+        return; 
+      }
+      
       list.innerHTML = d.results.map(u => `
         <div class="card" onclick="manageUser('${u.telegram_id}')">
-          <div style="font-weight:bold;">${u.first_name} (@${u.username})</div>
-          <div style="font-size:12px;color:#9ca3af;">ID: ${u.telegram_id} | Status: ${u.status}</div>
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+              <div style="font-weight:bold; font-size:15px;">${u.first_name || 'Unknown'} ${u.username ? '<span style="color:#9ca3af;font-size:12px;">@' + u.username + '</span>' : ''}</div>
+              <div style="font-size:12px;color:#9ca3af;margin-top:2px;">ID: ${u.telegram_id}</div>
+            </div>
+            <div class="status-badge ${u.status === 'active' ? 'status-active' : 'status-suspended'}">
+              ${u.status}
+            </div>
+          </div>
         </div>
       `).join('');
     } catch(e) { list.innerHTML = 'Error: ' + e.message; }
@@ -205,7 +222,7 @@
       
       const action = prompt(
         `User: ${d.user.first_name}\n` +
-        `Status: ${d.user.status}\n` +
+        `Status: ${d.user.status.toUpperCase()}\n` +
         `Balance: ${d.balance.available} DRAGON\n\n` +
         `Type an action:\n` +
         `- credit\n` +
@@ -215,15 +232,16 @@
       );
       
       if (!action) return;
+      const act = action.toLowerCase().trim();
 
-      if (action === 'suspend' || action === 'reactivate') {
+      if (act === 'suspend' || act === 'reactivate') {
         const reason = prompt("Reason for this action (required):");
         if (!reason || reason.length < 5) return alert("Reason too short.");
-        await api('/admin-api/status', { id, action, reason });
-        alert(`User ${action}d!`);
+        await api('/admin-api/status', { id, action: act, reason });
+        alert(`User ${act}d successfully!`);
         searchUsers();
       } 
-      else if (action === 'credit' || action === 'debit') {
+      else if (act === 'credit' || act === 'debit') {
         const amountStr = prompt("Enter amount:");
         if (!amountStr) return;
         const amount = Number(amountStr);
@@ -232,7 +250,7 @@
         const reason = prompt("Reason for adjustment (required):");
         if (!reason || reason.length < 5) return alert("Reason too short.");
         
-        await api('/admin-api/adjust', { id, amount, direction: action, reason });
+        await api('/admin-api/adjust', { id, amount, direction: act, reason });
         alert("Balance updated!");
         searchUsers();
       } 
