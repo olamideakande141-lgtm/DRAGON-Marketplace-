@@ -6,31 +6,166 @@
 <title>DRAGON Watch Ads</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-  body { font-family: system-ui, sans-serif; background: #111827; color: #f9fafb; margin: 0; padding: 20px; text-align: center; }
-  h1 { font-size: 22px; }
-  .card { background: #1f2937; border-radius: 14px; padding: 18px; margin: 16px 0; }
-  button { background: #2563eb; color: #fff; border: none; border-radius: 10px; padding: 14px 20px; font-size: 16px; width: 100%; margin-top: 10px; cursor: pointer; }
-  button:disabled { background: #4b5563; }
-  .btn-green { background: #10b981; }
-  .status { min-height: 48px; margin-top: 14px; line-height: 1.4; }
-  .test { color: #fbbf24; font-weight: bold; min-height: 20px; }
-  .debug { color: #9ca3af; font-size: 12px; margin-top: 12px; word-break: break-all; }
-  .balance { color: #34d399; font-size: 15px; margin-top: 8px; min-height: 20px; }
+  :root {
+    --bg: #0b1220;
+    --card: #111c33;
+    --card2: #162447;
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --gold: #fbbf24;
+    --green: #10b981;
+    --blue: #2563eb;
+    --red: #ef4444;
+    --border: #1e3a5f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, -apple-system, sans-serif;
+    background: radial-gradient(circle at top, #14264d 0%, var(--bg) 55%);
+    color: var(--text);
+    margin: 0;
+    padding: 18px 14px 40px;
+    text-align: center;
+    min-height: 100vh;
+  }
+  .logo { font-size: 44px; margin: 4px 0; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: .5px; }
+  .subtitle { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
+
+  .card {
+    background: linear-gradient(180deg, var(--card2), var(--card));
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 16px;
+    margin: 0 auto 14px;
+    max-width: 440px;
+    text-align: left;
+    box-shadow: 0 8px 24px rgba(0,0,0,.35);
+  }
+  .card.center { text-align: center; }
+
+  .balance-box {
+    background: rgba(16,185,129,.1);
+    border: 1px solid rgba(16,185,129,.35);
+    border-radius: 12px;
+    padding: 12px;
+    text-align: center;
+    margin-bottom: 14px;
+  }
+  .balance-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; }
+  .balance-value { font-size: 22px; font-weight: 800; color: #34d399; margin-top: 4px; }
+
+  .info-list { margin: 0; padding: 0; list-style: none; font-size: 14px; line-height: 1.9; color: #dbeafe; }
+  .info-list li { display: flex; gap: 8px; align-items: flex-start; }
+  .info-list span.ico { flex: 0 0 auto; }
+
+  .cooldown-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: rgba(251,191,36,.12);
+    border: 1px solid rgba(251,191,36,.4);
+    color: var(--gold);
+    font-weight: 700;
+    font-size: 14px;
+    padding: 10px 14px;
+    border-radius: 999px;
+    margin: 4px auto 12px;
+    min-height: 40px;
+  }
+  .cooldown-pill.ready {
+    background: rgba(16,185,129,.12);
+    border-color: rgba(16,185,129,.4);
+    color: #34d399;
+  }
+
+  .status {
+    min-height: 44px;
+    margin: 10px 0 14px;
+    font-size: 14px;
+    line-height: 1.5;
+    color: #e2e8f0;
+    text-align: center;
+  }
+
+  button {
+    width: 100%;
+    padding: 15px 18px;
+    font-size: 16px;
+    font-weight: 700;
+    border: none;
+    border-radius: 12px;
+    cursor: pointer;
+    color: #fff;
+    transition: opacity .15s, transform .05s;
+  }
+  button:active { transform: scale(.99); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-blue { background: var(--blue); }
+  .btn-green { background: var(--green); }
+  .hidden { display: none !important; }
+
+  .debug {
+    color: #64748b;
+    font-size: 11px;
+    margin-top: 14px;
+    word-break: break-all;
+  }
+  .steps {
+    background: rgba(37,99,235,.08);
+    border: 1px solid rgba(37,99,235,.25);
+    border-radius: 12px;
+    padding: 12px 14px;
+    margin-top: 10px;
+    font-size: 13px;
+    color: #bfdbfe;
+    line-height: 1.7;
+  }
+  .steps b { color: #fff; }
 </style>
 </head>
 <body>
-<h1>🐉 Watch Ads</h1>
-<div class="card">
-  <p>Reward: <b id="reward">100</b> DRAGON per completed ad</p>
-  <p id="mode" class="test"></p>
-  <p id="balance" class="balance"></p>
-  <div id="status" class="status">Step 1: Tap "Open TON Ads" to watch an ad.</div>
-  
-  <button id="open-ton" style="background: #0088cc;">1. ▶ Open TON Ads</button>
-  <button id="claim-btn" style="display: none; background: #10b981; margin-top: 15px;">2. ✅ I've Watched The Ad (Claim Reward)</button>
-  
-  <div id="debug" class="debug"></div>
+
+<div class="logo">🐉</div>
+<h1>DRAGON Watch Ads</h1>
+<div class="subtitle">Earn DRAGON by watching sponsored ads</div>
+
+<!-- Balance -->
+<div class="card center">
+  <div class="balance-box">
+    <div class="balance-label">💳 Main Balance</div>
+    <div class="balance-value" id="balance">0 DRAGON</div>
+  </div>
+
+  <div class="cooldown-pill ready" id="cooldown-pill">✅ Ready to watch an ad</div>
+
+  <div class="status" id="status">Tap the button below to open TON Ads and start earning.</div>
+
+  <button id="open-ton" class="btn-blue">🚀 Open TON Ads</button>
+  <button id="claim-btn" class="btn-green hidden">✅ Claim 100 DRAGON</button>
+
+  <div class="steps">
+    <b>How it works:</b><br>
+    1️⃣ Tap <b>Open TON Ads</b> and complete one ad.<br>
+    2️⃣ Return here and tap <b>Claim DRAGON</b>.<br>
+    3️⃣ Wait <b>4 minutes</b> cooldown before the next ad.
+  </div>
+
+  <div class="debug" id="debug"></div>
 </div>
+
+<!-- Description card -->
+<div class="card">
+  <ul class="info-list">
+    <li><span class="ico">🎬</span><span><b>Ad Reward:</b> 100 DRAGON per completed ad</span></li>
+    <li><span class="ico">⏱️</span><span><b>Cooldown:</b> 4 minutes between ads</span></li>
+    <li><span class="ico">💎</span><span><b>Instant Credit:</b> Rewards go directly to your main balance</span></li>
+    <li><span class="ico">🔒</span><span><b>Fair Use:</b> One reward per completed ad session</span></li>
+    <li><span class="ico">🆘</span><span><b>Support:</b> Contact @dragon_supports_bot for help</span></li>
+  </ul>
+</div>
+
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand(); }
@@ -45,13 +180,19 @@ const hasAuth  = !!initData || !!(linkUser && linkTs && linkSig);
 const statusEl  = document.getElementById("status");
 const openBtn   = document.getElementById("open-ton");
 const claimBtn  = document.getElementById("claim-btn");
-const debugEl   = document.getElementById("debug");
 const balanceEl = document.getElementById("balance");
+const pillEl    = document.getElementById("cooldown-pill");
+const debugEl   = document.getElementById("debug");
+
 let busy = false;
 let currentSessionId = null;
+let cooldownEndMs = 0;
+let cooldownTimer = null;
 
 function setStatus(text) { statusEl.textContent = text; }
-function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function setBalance(n) {
+  balanceEl.textContent = Number(n || 0).toLocaleString() + " DRAGON";
+}
 
 function uuid() {
   if (crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -63,7 +204,42 @@ function uuid() {
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
 
-debugEl.textContent = "Auth: " + (initData ? "telegram" : (hasAuth ? "link" : "none"));
+function fmtTime(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+}
+
+function startCooldown(seconds) {
+  if (cooldownTimer) clearInterval(cooldownTimer);
+  cooldownEndMs = Date.now() + Math.max(0, Number(seconds) || 0) * 1000;
+
+  function render() {
+    const leftMs = cooldownEndMs - Date.now();
+    const leftSec = Math.max(0, Math.ceil(leftMs / 1000));
+
+    if (leftSec > 0) {
+      pillEl.className = "cooldown-pill";
+      pillEl.textContent = "⏳ Next ad available in " + fmtTime(leftSec);
+      openBtn.disabled = true;
+      openBtn.textContent = "⏳ Wait " + fmtTime(leftSec);
+    } else {
+      pillEl.className = "cooldown-pill ready";
+      pillEl.textContent = "✅ Ready to watch an ad";
+      if (!currentSessionId && !busy) {
+        openBtn.disabled = false;
+        openBtn.textContent = "🚀 Open TON Ads";
+      }
+      if (cooldownTimer) {
+        clearInterval(cooldownTimer);
+        cooldownTimer = null;
+      }
+    }
+  }
+
+  render();
+  cooldownTimer = setInterval(render, 500);
+}
 
 function authHeaders() {
   if (initData) return { "X-Telegram-Init-Data": initData };
@@ -78,89 +254,113 @@ async function api(path, body) {
   });
   let data = {};
   try { data = await res.json(); } catch (e) {}
-  if (!res.ok) throw new Error(data.error || ("Error " + res.status));
+  if (!res.ok) {
+    const err = new Error(data.error || ("Error " + res.status));
+    err.data = data;
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
+debugEl.textContent = "Auth: " + (initData ? "telegram" : (hasAuth ? "link" : "none"));
+
 async function loadMe() {
   if (!hasAuth) {
-    setStatus("Open this page from the bot menu to watch ads.");
+    setStatus("Please open this page from the bot menu.");
     openBtn.disabled = true;
     return;
   }
   try {
     const data = await api("/api/me");
-    document.getElementById("reward").textContent = data.adReward;
-    document.getElementById("mode").textContent = data.testMode ? "TEST MODE: no spendable DRAGON is paid." : "";
-    balanceEl.textContent = "Balance: " + Number(data.available || 0).toLocaleString() + " DRAGON";
+    setBalance(data.available || 0);
+
+    if (data.cooldownLeft > 0) {
+      setStatus("⏳ You are on cooldown. Please wait for the timer to finish.");
+      startCooldown(data.cooldownLeft);
+    } else {
+      pillEl.className = "cooldown-pill ready";
+      pillEl.textContent = "✅ Ready to watch an ad";
+      openBtn.disabled = false;
+    }
   } catch (e) {
     setStatus("Could not verify your account: " + e.message);
     openBtn.disabled = true;
   }
 }
 
-// STEP 1: Open the TON Ads Mini App
+// STEP 1: Open TON Ads
 openBtn.addEventListener("click", async () => {
-  if (busy) return;
+  if (busy || openBtn.disabled) return;
+
   busy = true;
   openBtn.disabled = true;
+  openBtn.textContent = "⏳ Opening TON Ads...";
 
   try {
     currentSessionId = uuid();
     await api("/api/ad/start", { sessionId: currentSessionId });
-    
-    setStatus("⏳ Opening TON Ads... Please watch the ad and come back.");
-    
-    // Open the link in Telegram
+
+    setStatus("▶ Complete the ad inside TON Ads, then return and tap Claim.");
+
     if (tg && tg.openTelegramLink) {
       tg.openTelegramLink("https://t.me/tonads_bot/app?startapp=c88");
     } else {
       window.open("https://t.me/tonads_bot/app?startapp=c88", "_blank");
     }
 
-    // Change UI to ask for claim
-    openBtn.style.display = "none";
-    claimBtn.style.display = "block";
-    setStatus("Step 2: After watching the ad, tap the green button below.");
-    
+    openBtn.classList.add("hidden");
+    claimBtn.classList.remove("hidden");
+    claimBtn.disabled = false;
   } catch (e) {
+    // If server says cooldown, respect it
+    if (e.status === 429 && e.data && e.data.cooldownLeft) {
+      setStatus("⏳ Cooldown active. Please wait.");
+      startCooldown(e.data.cooldownLeft);
+      openBtn.textContent = "⏳ Wait";
+      busy = false;
+      return;
+    }
+
     setStatus("❌ " + e.message);
-    busy = false;
     openBtn.disabled = false;
+    openBtn.textContent = "🚀 Open TON Ads";
+    busy = false;
   }
 });
 
-// STEP 2: Claim the reward
+// STEP 2: Claim reward
 claimBtn.addEventListener("click", async () => {
-  if (!currentSessionId) return;
+  if (!currentSessionId || claimBtn.disabled) return;
+
   claimBtn.disabled = true;
   claimBtn.textContent = "⏳ Claiming...";
 
   try {
     const result = await api("/api/ad/complete", { sessionId: currentSessionId });
-    
-    if (result.success) {
-      setStatus("✅ " + result.message);
-      claimBtn.style.display = "none";
-      
-      // Reset for next ad
-      setTimeout(() => {
-        openBtn.style.display = "block";
-        openBtn.disabled = false;
-        openBtn.textContent = "▶ Watch Next Ad";
-        claimBtn.textContent = "✅ I've Watched The Ad (Claim Reward)";
-        busy = false;
-        currentSessionId = null;
-      }, 3000);
 
-      // Refresh balance
-      const me = await api("/api/me");
-      balanceEl.textContent = "Balance: " + Number(me.available || 0).toLocaleString() + " DRAGON";
+    if (result.success) {
+      setStatus("✅ 100 DRAGON credited to your main balance!");
+      if (typeof result.available === "number") setBalance(result.available);
+
+      claimBtn.classList.add("hidden");
+      claimBtn.textContent = "✅ Claim 100 DRAGON";
+      openBtn.classList.remove("hidden");
+
+      currentSessionId = null;
+      busy = false;
+
+      // Start the 4-minute cooldown from now
+      startCooldown(result.cooldownLeft || 240);
+    } else {
+      setStatus("⚠️ " + (result.message || "Could not claim yet."));
+      claimBtn.disabled = false;
+      claimBtn.textContent = "✅ Claim 100 DRAGON";
     }
   } catch (e) {
     setStatus("❌ " + e.message);
     claimBtn.disabled = false;
-    claimBtn.textContent = "✅ I've Watched The Ad (Claim Reward)";
+    claimBtn.textContent = "✅ Claim 100 DRAGON";
   }
 });
 
