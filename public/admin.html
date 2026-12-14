@@ -6,31 +6,116 @@
 <title>DRAGON Admin Panel</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-  :root { --bg: #111827; --card: #1f2937; --text: #f9fafb; --primary: #3b82f6; --danger: #ef4444; --success: #10b981; }
-  body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 16px; padding-bottom: 80px; }
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --card2: #273549;
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --primary: #3b82f6;
+    --danger: #ef4444;
+    --success: #10b981;
+    --warning: #f59e0b;
+    --border: #334155;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    margin: 0;
+    padding: 16px;
+    padding-bottom: 80px;
+  }
   h2 { font-size: 20px; margin: 0 0 16px 0; text-align: center; color: #60a5fa; }
   .tabs { display: flex; overflow-x: auto; gap: 8px; margin-bottom: 16px; padding-bottom: 4px; scrollbar-width: none; }
-  .tab { background: var(--card); padding: 8px 16px; border-radius: 20px; font-size: 14px; cursor: pointer; white-space: nowrap; }
-  .tab.active { background: var(--primary); color: white; }
-  .card { background: var(--card); border-radius: 12px; padding: 16px; margin-bottom: 12px; transition: transform 0.1s; cursor: pointer; }
-  .card:active { transform: scale(0.98); }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { background: var(--card); padding: 8px 16px; border-radius: 20px; font-size: 14px; cursor: pointer; white-space: nowrap; border: 1px solid transparent; }
+  .tab.active { background: var(--primary); color: white; border-color: #60a5fa; }
+  .card { background: var(--card); border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid var(--border); }
+  .card.clickable { cursor: pointer; transition: background .15s; }
+  .card.clickable:active { background: var(--card2); }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
-  .stat { background: var(--card); padding: 16px; border-radius: 12px; text-align: center; }
-  .stat h3 { margin: 0 0 8px 0; font-size: 12px; color: #9ca3af; text-transform: uppercase; }
-  .stat p { margin: 0; font-size: 24px; font-weight: bold; }
-  input, textarea, select { width: 100%; box-sizing: border-box; background: var(--bg); border: 1px solid #374151; color: white; padding: 12px; border-radius: 8px; margin-bottom: 12px; font-family: inherit; }
-  button { width: 100%; padding: 12px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 14px; }
+  .stat { background: var(--card); padding: 16px; border-radius: 12px; text-align: center; border: 1px solid var(--border); }
+  .stat h3 { margin: 0 0 8px 0; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  .stat p { margin: 0; font-size: 24px; font-weight: 800; }
+  input, textarea, select {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: white;
+    padding: 12px;
+    border-radius: 10px;
+    margin-bottom: 10px;
+    font-family: inherit;
+    font-size: 15px;
+  }
+  button { width: 100%; padding: 12px; border: none; border-radius: 10px; font-weight: 700; cursor: pointer; font-size: 14px; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
   .btn-blue { background: var(--primary); color: white; }
   .btn-green { background: var(--success); color: white; }
   .btn-red { background: var(--danger); color: white; }
-  .btn-sm { padding: 8px; font-size: 12px; width: auto; }
-  .flex { display: flex; gap: 8px; }
-  .list-item { border-bottom: 1px solid #374151; padding: 12px 0; }
-  .list-item:last-child { border-bottom: none; }
-  .hidden { display: none; }
-  .status-badge { font-size: 10px; padding: 2px 6px; border-radius: 4px; font-weight: bold; text-transform: uppercase; }
-  .status-active { background: rgba(16, 185, 129, 0.2); color: #10b981; }
-  .status-suspended { background: rgba(239, 68, 68, 0.2); color: #ef4444; }
+  .btn-yellow { background: var(--warning); color: #111; }
+  .btn-sm { padding: 8px 12px; font-size: 12px; width: auto; }
+  .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text); }
+  .flex { display: flex; gap: 8px; flex-wrap: wrap; }
+  .hidden { display: none !important; }
+  .status-badge { font-size: 10px; padding: 3px 8px; border-radius: 6px; font-weight: 800; text-transform: uppercase; }
+  .status-active { background: rgba(16,185,129,.2); color: #34d399; }
+  .status-suspended { background: rgba(239,68,68,.2); color: #f87171; }
+
+  /* User List Card */
+  .user-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .user-name { font-weight: 700; font-size: 15px; }
+  .user-username { color: var(--muted); font-size: 12px; font-weight: 400; }
+  .user-meta { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.6; }
+  .user-balance { font-size: 13px; color: #34d399; font-weight: 700; margin-top: 4px; }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed; inset: 0;
+    background: rgba(0,0,0,.75);
+    display: flex; align-items: flex-end; justify-content: center;
+    z-index: 1000;
+    padding: 0;
+  }
+  .modal {
+    background: var(--card);
+    width: 100%;
+    max-width: 480px;
+    max-height: 92vh;
+    overflow-y: auto;
+    border-radius: 20px 20px 0 0;
+    padding: 18px 16px 24px;
+    border-top: 2px solid var(--primary);
+    animation: slideUp .18s ease-out;
+  }
+  @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
+  .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .modal-title { font-size: 17px; font-weight: 800; color: #60a5fa; }
+  .close-btn { background: var(--card2); border: none; color: var(--text); width: 34px; height: 34px; border-radius: 50%; font-size: 18px; cursor: pointer; padding: 0; line-height: 1; }
+  .info-box {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px; margin-bottom: 14px;
+    font-size: 13px; line-height: 1.9;
+  }
+  .info-row { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px dashed var(--border); padding: 3px 0; }
+  .info-row:last-child { border-bottom: none; }
+  .info-row span:first-child { color: var(--muted); }
+  .info-row span:last-child { font-weight: 600; text-align: right; word-break: break-word; }
+  .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+  .action-btn {
+    padding: 12px 8px; border-radius: 10px; font-size: 13px; font-weight: 700;
+    border: 2px solid transparent; cursor: pointer; background: var(--card2); color: var(--text);
+  }
+  .action-btn.selected-credit { background: rgba(16,185,129,.25); border-color: var(--success); color: #34d399; }
+  .action-btn.selected-debit { background: rgba(245,158,11,.25); border-color: var(--warning); color: #fbbf24; }
+  .action-btn.selected-suspend { background: rgba(239,68,68,.25); border-color: var(--danger); color: #f87171; }
+  .action-btn.selected-reactivate { background: rgba(59,130,246,.25); border-color: var(--primary); color: #60a5fa; }
+  .field-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; display: block; text-transform: uppercase; letter-spacing: .4px; }
+  .feedback { margin-top: 10px; padding: 10px; border-radius: 8px; font-size: 13px; text-align: center; }
+  .feedback.ok { background: rgba(16,185,129,.15); color: #34d399; border: 1px solid rgba(16,185,129,.4); }
+  .feedback.err { background: rgba(239,68,68,.15); color: #f87171; border: 1px solid rgba(239,68,68,.4); }
 </style>
 </head>
 <body>
@@ -66,217 +151,364 @@
 
 <div id="tab-users" class="hidden">
   <h3 style="font-size:16px;">Manage Users</h3>
-  <input type="text" id="user-search" placeholder="Search ID or username (or leave empty to see all)..." onkeyup="searchUsers()">
-  <div id="users-list">
-    <p style="text-align:center;color:#9ca3af;">Loading all users...</p>
-  </div>
+  <input type="text" id="user-search" placeholder="Search name, @username or ID..." oninput="searchUsers()">
+  <div id="users-list"><p style="text-align:center;color:#94a3b8;">Loading users...</p></div>
 </div>
 
 <div id="tab-broadcast" class="hidden">
   <h3 style="font-size:16px;">Broadcast Message</h3>
-  
   <select id="bc-target">
     <option value="users">To All Bot Users</option>
     <option value="chats">To All Channels / Groups</option>
   </select>
-
-  <input type="text" id="bc-photo" placeholder="Image URL (optional, must end in .jpg or .png)">
+  <input type="text" id="bc-photo" placeholder="Image URL (optional)">
   <textarea id="bc-text" rows="5" placeholder="Enter message or caption (supports HTML)..."></textarea>
-  
   <button class="btn-blue" onclick="sendBroadcast()">Send Broadcast</button>
 </div>
 
+<!-- USER MODAL -->
+<div id="user-modal" class="modal-backdrop hidden" onclick="closeModalOnBackdrop(event)">
+  <div class="modal" onclick="event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title">👤 User Details</div>
+      <button class="close-btn" onclick="closeUserModal()">✕</button>
+    </div>
+
+    <div class="info-box" id="modal-info">
+      Loading...
+    </div>
+
+    <div class="action-grid">
+      <button class="action-btn" id="act-credit" onclick="selectAction('credit')">➕ Credit</button>
+      <button class="action-btn" id="act-debit" onclick="selectAction('debit')">➖ Debit</button>
+      <button class="action-btn" id="act-suspend" onclick="selectAction('suspend')">🚫 Suspend</button>
+      <button class="action-btn" id="act-reactivate" onclick="selectAction('reactivate')">✅ Reactivate</button>
+    </div>
+
+    <div id="amount-wrap" class="hidden">
+      <label class="field-label">Amount (DRAGON)</label>
+      <input type="number" id="modal-amount" placeholder="e.g. 500" min="1">
+    </div>
+
+    <div>
+      <label class="field-label">Reason (required)</label>
+      <input type="text" id="modal-reason" placeholder="Type reason...">
+    </div>
+
+    <button class="btn-blue" id="modal-submit" onclick="submitUserAction()" disabled>Select an action above</button>
+    <div id="modal-feedback" class="feedback hidden"></div>
+  </div>
+</div>
+
 <script>
-  const tg = window.Telegram.WebApp;
-  tg.ready(); tg.expand();
-  const initData = tg.initData;
+const tg = window.Telegram.WebApp;
+tg.ready(); tg.expand();
+const initData = tg.initData;
 
-  async function api(path, body) {
-    const res = await fetch(path, {
-      method: body ? "POST" : "GET",
-      headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData },
-      body: body ? JSON.stringify(body) : undefined
+let currentUserId = null;
+let currentUserData = null;
+let selectedAction = null;
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Error");
+  return data;
+}
+
+function fmtDate(str) {
+  if (!str) return "Unknown";
+  try {
+    // SQLite CURRENT_TIMESTAMP is UTC without 'Z'
+    const normalized = str.includes("T") ? str : str.replace(" ", "T") + "Z";
+    const d = new Date(normalized);
+    if (isNaN(d.getTime())) return str;
+    return d.toLocaleString(undefined, {
+      year: "numeric", month: "short", day: "numeric",
+      hour: "2-digit", minute: "2-digit"
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Error");
-    return data;
-  }
+  } catch { return str; }
+}
 
-  function switchTab(tab, el) {
-    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-    if (el) el.classList.add('active');
-    document.querySelectorAll('[id^="tab-"]').forEach(t => t.classList.add('hidden'));
-    document.getElementById('tab-' + tab).classList.remove('hidden');
-    
-    if (tab === 'dash') loadDash();
-    if (tab === 'submissions') loadSubmissions();
-    if (tab === 'reports') loadReports();
-    if (tab === 'users') searchUsers(); 
-  }
+function switchTab(tab, el) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  if (el) el.classList.add('active');
+  document.querySelectorAll('[id^="tab-"]').forEach(t => t.classList.add('hidden'));
+  document.getElementById('tab-' + tab).classList.remove('hidden');
 
-  async function loadDash() {
-    try {
-      const d = await api('/admin-api/overview');
-      document.getElementById('stat-users').textContent = d.totalUsers;
-      document.getElementById('stat-pending').textContent = d.pendingSubmissions;
-      document.getElementById('stat-reports').textContent = d.openReports;
-      document.getElementById('stat-campaigns').textContent = d.activeCampaigns;
-    } catch(e) { console.error(e); }
-  }
+  if (tab === 'dash') loadDash();
+  if (tab === 'submissions') loadSubmissions();
+  if (tab === 'reports') loadReports();
+  if (tab === 'users') searchUsers();
+}
 
-  async function loadSubmissions() {
-    const list = document.getElementById('submissions-list');
-    list.innerHTML = 'Loading...';
-    try {
-      const d = await api('/admin-api/submissions?status=pending');
-      if (!d.results || !d.results.length) { list.innerHTML = '<p style="text-align:center;color:#9ca3af;">No pending proofs.</p>'; return; }
-      
-      list.innerHTML = d.results.map(s => `
-        <div class="card">
-          <div class="list-item">
-            <b>Task #${s.task_id}:</b> ${s.title} (${s.reward} DRAGON)
-            <div style="font-size:12px;color:#9ca3af;margin-top:4px;">User: ${s.telegram_id}</div>
-            <div class="flex" style="margin-top:12px;">
-              <button class="btn-green btn-sm" onclick="approveSub(${s.id})">Approve</button>
-              <button class="btn-red btn-sm" onclick="rejectSub(${s.id})">Reject</button>
+async function loadDash() {
+  try {
+    const d = await api('/admin-api/overview');
+    document.getElementById('stat-users').textContent = d.totalUsers;
+    document.getElementById('stat-pending').textContent = d.pendingSubmissions;
+    document.getElementById('stat-reports').textContent = d.openReports;
+    document.getElementById('stat-campaigns').textContent = d.activeCampaigns;
+  } catch(e) { console.error(e); }
+}
+
+async function loadSubmissions() {
+  const list = document.getElementById('submissions-list');
+  list.innerHTML = 'Loading...';
+  try {
+    const d = await api('/admin-api/submissions?status=pending');
+    if (!d.results || !d.results.length) { list.innerHTML = '<p style="text-align:center;color:#94a3b8;">No pending proofs.</p>'; return; }
+    list.innerHTML = d.results.map(s => `
+      <div class="card">
+        <b>Task #${s.task_id}:</b> ${s.title} (${s.reward} DRAGON)
+        <div style="font-size:12px;color:#94a3b8;margin:4px 0;">User: ${s.telegram_id}</div>
+        <div class="flex" style="margin-top:8px;">
+          <button class="btn-green btn-sm" onclick="approveSub(${s.id})">Approve</button>
+          <button class="btn-red btn-sm" onclick="rejectSub(${s.id})">Reject</button>
+        </div>
+      </div>
+    `).join('');
+  } catch(e) { list.innerHTML = 'Error: ' + e.message; }
+}
+
+async function approveSub(id) {
+  if (!confirm("Approve this proof?")) return;
+  try { await api('/admin-api/submissions/approve', { id }); loadSubmissions(); } catch(e) { alert(e.message); }
+}
+
+async function rejectSub(id) {
+  const reason = prompt("Enter rejection reason:");
+  if (!reason) return;
+  try { await api('/admin-api/submissions/reject', { id, reason }); loadSubmissions(); } catch(e) { alert(e.message); }
+}
+
+async function loadReports() {
+  const list = document.getElementById('reports-list');
+  list.innerHTML = 'Loading...';
+  try {
+    const d = await api('/admin-api/reports');
+    if (!d.results || !d.results.length) { list.innerHTML = '<p style="text-align:center;color:#94a3b8;">No open reports.</p>'; return; }
+    list.innerHTML = d.results.map(r => `
+      <div class="card">
+        <b>Task #${r.task_id}:</b> ${r.title}
+        <div style="font-size:12px;color:#94a3b8;">By: ${r.reporter_id}</div>
+        <div style="background:#0f172a;padding:8px;border-radius:8px;margin-top:8px;font-size:13px;">${r.reason}</div>
+        <div class="flex" style="margin-top:8px;">
+          <button class="btn-red btn-sm" onclick="pauseTask(${r.id})">Pause Task</button>
+          <button class="btn-blue btn-sm" onclick="dismissReport(${r.id})">Dismiss</button>
+        </div>
+      </div>
+    `).join('');
+  } catch(e) { list.innerHTML = 'Error: ' + e.message; }
+}
+
+async function pauseTask(id) {
+  if (!confirm("Pause this campaign?")) return;
+  try { await api('/admin-api/reports/pause', { id }); loadReports(); } catch(e) { alert(e.message); }
+}
+
+async function dismissReport(id) {
+  try { await api('/admin-api/reports/dismiss', { id }); loadReports(); } catch(e) { alert(e.message); }
+}
+
+let searchTimer = null;
+function searchUsers() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(doSearchUsers, 250);
+}
+
+async function doSearchUsers() {
+  const q = document.getElementById('user-search').value.trim();
+  const list = document.getElementById('users-list');
+  list.innerHTML = '<p style="text-align:center;color:#94a3b8;">Loading...</p>';
+  try {
+    const d = await api('/admin-api/users?q=' + encodeURIComponent(q));
+    if (!d.results || !d.results.length) {
+      list.innerHTML = '<p style="text-align:center;color:#94a3b8;">No users found.</p>';
+      return;
+    }
+
+    list.innerHTML = d.results.map(u => `
+      <div class="card clickable" onclick="openUserModal('${u.telegram_id}')">
+        <div class="user-card-top">
+          <div>
+            <div class="user-name">
+              ${u.first_name || 'Unknown'}
+              ${u.username ? '<span class="user-username">@' + u.username + '</span>' : ''}
             </div>
+            <div class="user-meta">
+              🆔 ${u.telegram_id}<br>
+              📅 Joined: ${fmtDate(u.joined_at)}
+            </div>
+            <div class="user-balance">💰 ${Number(u.available || 0).toLocaleString()} DRAGON</div>
+          </div>
+          <div class="status-badge ${u.status === 'active' ? 'status-active' : 'status-suspended'}">
+            ${u.status}
           </div>
         </div>
-      `).join('');
-    } catch(e) { list.innerHTML = 'Error: ' + e.message; }
+      </div>
+    `).join('');
+  } catch(e) { list.innerHTML = 'Error: ' + e.message; }
+}
+
+// ---------- MODAL LOGIC ----------
+async function openUserModal(id) {
+  currentUserId = id;
+  selectedAction = null;
+  document.getElementById('user-modal').classList.remove('hidden');
+  document.getElementById('modal-info').innerHTML = 'Loading...';
+  document.getElementById('modal-feedback').classList.add('hidden');
+  resetActionButtons();
+
+  try {
+    const d = await api('/admin-api/user?id=' + id);
+    currentUserData = d;
+
+    document.getElementById('modal-info').innerHTML = `
+      <div class="info-row"><span>Name</span><span>${d.user.first_name || 'Unknown'}</span></div>
+      <div class="info-row"><span>Username</span><span>${d.user.username ? '@' + d.user.username : '—'}</span></div>
+      <div class="info-row"><span>Telegram ID</span><span>${d.user.telegram_id}</span></div>
+      <div class="info-row"><span>Status</span><span>${d.user.status.toUpperCase()}</span></div>
+      <div class="info-row"><span>Main Balance</span><span>${Number(d.balance.available || 0).toLocaleString()} DRAGON</span></div>
+      <div class="info-row"><span>Joined</span><span>${fmtDate(d.user.joined_at)}</span></div>
+    `;
+  } catch(e) {
+    document.getElementById('modal-info').innerHTML = 'Error: ' + e.message;
+  }
+}
+
+function closeUserModal() {
+  document.getElementById('user-modal').classList.add('hidden');
+  currentUserId = null;
+  currentUserData = null;
+}
+
+function closeModalOnBackdrop(ev) {
+  if (ev.target.id === 'user-modal') closeUserModal();
+}
+
+function resetActionButtons() {
+  ['credit','debit','suspend','reactivate'].forEach(a => {
+    const btn = document.getElementById('act-' + a);
+    btn.className = 'action-btn';
+  });
+  document.getElementById('amount-wrap').classList.add('hidden');
+  const submit = document.getElementById('modal-submit');
+  submit.disabled = true;
+  submit.textContent = 'Select an action above';
+  submit.className = 'btn-blue';
+}
+
+function selectAction(action) {
+  selectedAction = action;
+  ['credit','debit','suspend','reactivate'].forEach(a => {
+    const btn = document.getElementById('act-' + a);
+    btn.className = 'action-btn' + (a === action ? ' selected-' + a : '');
+  });
+
+  const amountWrap = document.getElementById('amount-wrap');
+  const submit = document.getElementById('modal-submit');
+
+  if (action === 'credit' || action === 'debit') {
+    amountWrap.classList.remove('hidden');
+    submit.className = action === 'credit' ? 'btn-green' : 'btn-yellow';
+    submit.textContent = action === 'credit' ? '✅ Credit Balance' : '➖ Debit Balance';
+  } else {
+    amountWrap.classList.add('hidden');
+    submit.className = action === 'suspend' ? 'btn-red' : 'btn-blue';
+    submit.textContent = action === 'suspend' ? '🚫 Suspend User' : '✅ Reactivate User';
+  }
+  submit.disabled = false;
+  document.getElementById('modal-feedback').classList.add('hidden');
+}
+
+async function submitUserAction() {
+  if (!selectedAction || !currentUserId) return;
+
+  const reason = document.getElementById('modal-reason').value.trim();
+  if (reason.length < 3) {
+    return showModalFeedback('Please enter a reason (at least 3 characters).', false);
   }
 
-  async function approveSub(id) {
-    if (!confirm("Approve this proof?")) return;
-    try { await api('/admin-api/submissions/approve', { id }); loadSubmissions(); } catch(e) { alert(e.message); }
-  }
+  const submit = document.getElementById('modal-submit');
+  submit.disabled = true;
+  submit.textContent = '⏳ Processing...';
 
-  async function rejectSub(id) {
-    const reason = prompt("Enter rejection reason:");
-    if (!reason) return;
-    try { await api('/admin-api/submissions/reject', { id, reason }); loadSubmissions(); } catch(e) { alert(e.message); }
-  }
-
-  async function loadReports() {
-    const list = document.getElementById('reports-list');
-    list.innerHTML = 'Loading...';
-    try {
-      const d = await api('/admin-api/reports');
-      if (!d.results || !d.results.length) { list.innerHTML = '<p style="text-align:center;color:#9ca3af;">No open reports.</p>'; return; }
-      
-      list.innerHTML = d.results.map(r => `
-        <div class="card">
-          <div class="list-item">
-            <b>Task #${r.task_id}:</b> ${r.title}
-            <div style="font-size:12px;color:#9ca3af;">By: ${r.reporter_id}</div>
-            <div style="background:#374151;padding:8px;border-radius:8px;margin-top:8px;font-size:14px;">${r.reason}</div>
-            <div class="flex" style="margin-top:12px;">
-              <button class="btn-red btn-sm" onclick="pauseTask(${r.id})">Pause Task</button>
-              <button class="btn-blue btn-sm" onclick="dismissReport(${r.id})">Dismiss</button>
-            </div>
-          </div>
-        </div>
-      `).join('');
-    } catch(e) { list.innerHTML = 'Error: ' + e.message; }
-  }
-
-  async function pauseTask(id) {
-    if (!confirm("Pause this campaign?")) return;
-    try { await api('/admin-api/reports/pause', { id }); loadReports(); } catch(e) { alert(e.message); }
-  }
-
-  async function dismissReport(id) {
-    try { await api('/admin-api/reports/dismiss', { id }); loadReports(); } catch(e) { alert(e.message); }
-  }
-
-  async function searchUsers() {
-    const q = document.getElementById('user-search').value.trim();
-    const list = document.getElementById('users-list');
-    list.innerHTML = '<p style="text-align:center;color:#9ca3af;">Loading...</p>';
-    try {
-      const d = await api('/admin-api/users?q=' + encodeURIComponent(q));
-      if (!d.results || !d.results.length) { 
-        list.innerHTML = '<p style="text-align:center;color:#9ca3af;">No users found.</p>'; 
-        return; 
+  try {
+    if (selectedAction === 'credit' || selectedAction === 'debit') {
+      const amount = Number(document.getElementById('modal-amount').value);
+      if (!amount || amount <= 0 || !Number.isInteger(amount)) {
+        submit.disabled = false;
+        submit.textContent = selectedAction === 'credit' ? '✅ Credit Balance' : '➖ Debit Balance';
+        return showModalFeedback('Enter a valid whole number amount.', false);
       }
-      
-      list.innerHTML = d.results.map(u => `
-        <div class="card" onclick="manageUser('${u.telegram_id}')">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <div>
-              <div style="font-weight:bold; font-size:15px;">${u.first_name || 'Unknown'} ${u.username ? '<span style="color:#9ca3af;font-size:12px;">@' + u.username + '</span>' : ''}</div>
-              <div style="font-size:12px;color:#9ca3af;margin-top:2px;">ID: ${u.telegram_id}</div>
-            </div>
-            <div class="status-badge ${u.status === 'active' ? 'status-active' : 'status-suspended'}">
-              ${u.status}
-            </div>
-          </div>
-        </div>
-      `).join('');
-    } catch(e) { list.innerHTML = 'Error: ' + e.message; }
+      await api('/admin-api/adjust', {
+        id: currentUserId,
+        amount,
+        direction: selectedAction,
+        reason
+      });
+      showModalFeedback(`✅ ${selectedAction === 'credit' ? 'Credited' : 'Debited'} ${amount.toLocaleString()} DRAGON successfully!`, true);
+    } else {
+      await api('/admin-api/status', {
+        id: currentUserId,
+        action: selectedAction,
+        reason
+      });
+      showModalFeedback(`✅ User ${selectedAction === 'suspend' ? 'suspended' : 'reactivated'} successfully!`, true);
+    }
+
+    // Refresh modal data and list
+    const d = await api('/admin-api/user?id=' + currentUserId);
+    currentUserData = d;
+    document.getElementById('modal-info').innerHTML = `
+      <div class="info-row"><span>Name</span><span>${d.user.first_name || 'Unknown'}</span></div>
+      <div class="info-row"><span>Username</span><span>${d.user.username ? '@' + d.user.username : '—'}</span></div>
+      <div class="info-row"><span>Telegram ID</span><span>${d.user.telegram_id}</span></div>
+      <div class="info-row"><span>Status</span><span>${d.user.status.toUpperCase()}</span></div>
+      <div class="info-row"><span>Main Balance</span><span>${Number(d.balance.available || 0).toLocaleString()} DRAGON</span></div>
+      <div class="info-row"><span>Joined</span><span>${fmtDate(d.user.joined_at)}</span></div>
+    `;
+
+    document.getElementById('modal-amount').value = '';
+    document.getElementById('modal-reason').value = '';
+    resetActionButtons();
+    doSearchUsers();
+
+  } catch(e) {
+    showModalFeedback('❌ ' + e.message, false);
+    resetActionButtons();
   }
+}
 
-  async function manageUser(id) {
-    try {
-      const d = await api('/admin-api/user?id=' + id);
-      
-      const action = prompt(
-        `User: ${d.user.first_name}\n` +
-        `Status: ${d.user.status.toUpperCase()}\n` +
-        `Balance: ${d.balance.available} DRAGON\n\n` +
-        `Type an action:\n` +
-        `- credit\n` +
-        `- debit\n` +
-        `- suspend\n` +
-        `- reactivate`
-      );
-      
-      if (!action) return;
-      const act = action.toLowerCase().trim();
+function showModalFeedback(msg, ok) {
+  const fb = document.getElementById('modal-feedback');
+  fb.textContent = msg;
+  fb.className = 'feedback ' + (ok ? 'ok' : 'err');
+  fb.classList.remove('hidden');
+}
 
-      if (act === 'suspend' || act === 'reactivate') {
-        const reason = prompt("Reason for this action (required):");
-        if (!reason || reason.length < 5) return alert("Reason too short.");
-        await api('/admin-api/status', { id, action: act, reason });
-        alert(`User ${act}d successfully!`);
-        searchUsers();
-      } 
-      else if (act === 'credit' || act === 'debit') {
-        const amountStr = prompt("Enter amount:");
-        if (!amountStr) return;
-        const amount = Number(amountStr);
-        if (isNaN(amount) || amount <= 0) return alert("Invalid amount.");
-        
-        const reason = prompt("Reason for adjustment (required):");
-        if (!reason || reason.length < 5) return alert("Reason too short.");
-        
-        await api('/admin-api/adjust', { id, amount, direction: act, reason });
-        alert("Balance updated!");
-        searchUsers();
-      } 
-      else {
-        alert("Invalid action. Type credit, debit, suspend, or reactivate.");
-      }
-    } catch(e) { alert(e.message); }
-  }
+async function sendBroadcast() {
+  const target = document.getElementById('bc-target').value;
+  const photo_url = document.getElementById('bc-photo').value.trim();
+  const text = document.getElementById('bc-text').value.trim();
 
-  async function sendBroadcast() {
-    const target = document.getElementById('bc-target').value;
-    const photo_url = document.getElementById('bc-photo').value.trim();
-    const text = document.getElementById('bc-text').value.trim();
+  if (!text && !photo_url) return alert("Enter text or an image URL.");
+  if (!confirm(`Send this broadcast to ${target === 'users' ? 'ALL USERS' : 'ALL CHANNELS/GROUPS'}?`)) return;
 
-    if (!text && !photo_url) return alert("Enter text or an image URL.");
-    if (!confirm(`Send this broadcast to ${target === 'users' ? 'ALL USERS' : 'ALL CHANNELS/GROUPS'}?`)) return;
+  try {
+    const res = await api('/admin-api/broadcast', { target, text, photo_url });
+    alert(`Broadcast sent to ${res.sent} targets!`);
+    document.getElementById('bc-photo').value = '';
+    document.getElementById('bc-text').value = '';
+  } catch(e) { alert(e.message); }
+}
 
-    try {
-      const res = await api('/admin-api/broadcast', { target, text, photo_url });
-      alert(`Broadcast sent to ${res.sent} targets!`);
-      document.getElementById('bc-photo').value = '';
-      document.getElementById('bc-text').value = '';
-    } catch(e) { alert(e.message); }
-  }
-
-  loadDash();
+loadDash();
 </script>
 </body>
 </html>
