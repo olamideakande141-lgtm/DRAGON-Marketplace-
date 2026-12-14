@@ -2,7 +2,7 @@ import { handleAdminMessage, handleAdminApi, handleAdminCallback, sweepExpiredSu
 import { showEarnMenu, showCategory, checkTask, recordReaction } from "./tasks.js";
 import { runMembershipSweep } from "./membership.js";
 import { recordChatMember } from "./broadcast.js";
-import { startAdSession, markClientComplete, providerPostback, AD_REWARD } from "./ads.js";
+import { startAdSession, markClientComplete, providerPostback, AD_REWARD, getAdCooldown } from "./ads.js";
 import { 
   startProofUpload, captureProofPhoto, finishProofUpload, 
   listProofTasks, promptProofUpload, receiveProof, 
@@ -179,7 +179,7 @@ async function showHome(env, chatId, userId) {
 }
 
 async function getBalance(env, userId) {
-  return env.DB.prepare(`SELECT available, test_credits, reserved FROM balances WHERE telegram_id = ?`).bind(String(userId)).first();
+  return env.DB.prepare(`SELECT available, reserved FROM balances WHERE telegram_id = ?`).bind(String(userId)).first();
 }
 
 // ---------- VIEWS LOGIC ----------
@@ -682,7 +682,7 @@ async function handleAction(env, chatId, user, action) {
 
   if (action === "balance") {
     const balance = await getBalance(env, user.id);
-    return sendMessage(env, chatId, `💰 <b>Balance</b>\n\nAvailable: <b>${fmt(balance?.available)} DRAGON</b>\nReserved: ${fmt(balance?.reserved)} DRAGON\nTest credits: ${fmt(balance?.test_credits)} DRAGON`);
+    return sendMessage(env, chatId, `💰 <b>Main Balance</b>\n\nAvailable: <b>${fmt(balance?.available)} DRAGON</b>\nReserved for campaigns: ${fmt(balance?.reserved)} DRAGON`);
   }
 
   if (action === "deposit") {
@@ -751,13 +751,9 @@ async function handleCallback(env, callback, ctx) {
   const user = callback.from;
 
   await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
-
   await deleteMessage(env, chatId, messageId);
 
-  if (String(user.id) === OWNER_ID && data.startsWith("adm_")) {
-    if (await handleAdminCallback(env, chatId, user, data)) return;
-  }
-  if (String(user.id) === OWNER_ID && data.startsWith("bc_")) {
+  if (String(user.id) === OWNER_ID && (data.startsWith("adm_") || data.startsWith("bc_"))) {
     if (await handleAdminCallback(env, chatId, user, data)) return;
   }
 
@@ -889,11 +885,11 @@ async function handleApi(request, env) {
 
   if (url.pathname === "/api/me") {
     const balance = await getBalance(env, id);
+    const cooldownLeft = await getAdCooldown(env, id);
     return Response.json({
       available: balance?.available || 0,
-      testCredits: balance?.test_credits || 0,
       adReward: AD_REWARD,
-      testMode: env.ADS_TEST_MODE === "true"
+      cooldownLeft
     });
   }
 
@@ -901,24 +897,40 @@ async function handleApi(request, env) {
     let body; try { body = await request.json(); } catch { return Response.json({ error: "Invalid JSON" }, { status: 400 }); }
     const sessionId = String(body.sessionId || "");
     if (!/^[a-zA-Z0-9-]{10,100}$/.test(sessionId)) return Response.json({ error: "Invalid session" }, { status: 400 });
-    try {
-      await startAdSession(env, id, sessionId);
-      return Response.json({ ok: true });
-    } catch {
-      return Response.json({ error: "Duplicate session" }, { status: 409 });
+
+    const result = await startAdSession(env, id, sessionId);
+    if (!result.ok) {
+      if (result.cooldownLeft) {
+        return Response.json({
+          error: "Cooldown active. Please wait before watching another ad.",
+          cooldownLeft: result.cooldownLeft
+        }, { status: 429 });
+      }
+      return Response.json({ error: result.error || "Duplicate session" }, { status: 409 });
     }
+
+    return Response.json({ ok: true });
   }
 
   if (url.pathname === "/api/ad/complete" && request.method === "POST") {
     let body; try { body = await request.json(); } catch { return Response.json({ error: "Invalid JSON" }, { status: 400 }); }
     const sessionId = String(body.sessionId || "");
     if (!/^[a-zA-Z0-9-]{10,100}$/.test(sessionId)) return Response.json({ error: "Invalid session" }, { status: 400 });
-    
+
     const result = await markClientComplete(env, id, sessionId);
     if (!result.ok && result.reason === "unknown_session") return Response.json({ error: "Unknown session" }, { status: 404 });
-    if (result.test) return Response.json({ success: true, test: true, reward: AD_REWARD, message: "Test reward added." });
-    if (result.rewarded) return Response.json({ success: true, reward: result.reward, message: "Reward credited." });
-    return Response.json({ success: true, pending: true, message: "Ad watched. Waiting for provider confirmation." });
+
+    if (result.rewarded) {
+      return Response.json({
+        success: true,
+        reward: result.reward,
+        cooldownLeft: result.cooldownLeft,
+        available: result.available,
+        message: "100 DRAGON credited to your main balance."
+      });
+    }
+
+    return Response.json({ success: true, pending: true, message: "Waiting for confirmation." });
   }
 
   return Response.json({ error: "Not found" }, { status: 404 });
