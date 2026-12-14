@@ -220,7 +220,6 @@ export async function handleAdminApi(request, env) {
       });
     }
 
-    // UPDATED: Removed LIMIT 20 so it fetches ALL users (up to 1000 to protect Worker memory)
     if (path === "/admin-api/users" && request.method === "GET") {
       const q = (url.searchParams.get("q") || "").trim().replace(/^@/, "");
       const rows = await env.DB.prepare(`SELECT telegram_id, username, first_name, joined_at, status FROM users WHERE telegram_id LIKE ? OR username LIKE ? ORDER BY joined_at DESC LIMIT 1000`).bind(`%${q}%`, `%${q}%`).all();
@@ -254,6 +253,8 @@ export async function handleAdminApi(request, env) {
         await env.DB.prepare(`UPDATE users SET earn_block_until = 0 WHERE telegram_id = ?`).bind(id).run();
         await env.DB.prepare(`UPDATE membership_watch SET status = 'pardoned' WHERE telegram_id = ? AND status = 'failed'`).bind(id).run();
         await send(env, id, "✅ Your account has been reactivated by support. You can now earn again.");
+      } else if (next === "suspended") {
+        await send(env, id, `🚫 Your account has been suspended.\n\n<b>Reason:</b> ${esc(reason)}\n\nContact support if you believe this is a mistake.`);
       }
 
       await writeAudit(env, adminId, body.action, id, current.status, next, reason);
@@ -277,6 +278,14 @@ export async function handleAdminApi(request, env) {
       await env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(delta, id).run();
       await env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(id, delta, `Admin ${direction}: ${reason}`).run();
       
+      // NOTIFY THE USER
+      const newBalance = prev + delta;
+      if (direction === "credit") {
+        await send(env, id, `💰 <b>Balance Credited!</b>\n\nAn admin has added <b>${amount.toLocaleString()} DRAGON</b> to your balance.\n\n<b>Reason:</b> ${esc(reason)}\n<b>New Balance:</b> ${newBalance.toLocaleString()} DRAGON`);
+      } else {
+        await send(env, id, `⚠️ <b>Balance Adjusted</b>\n\nAn admin has deducted <b>${amount.toLocaleString()} DRAGON</b> from your balance.\n\n<b>Reason:</b> ${esc(reason)}\n<b>New Balance:</b> ${newBalance.toLocaleString()} DRAGON`);
+      }
+
       return Response.json({ ok: true });
     }
 
