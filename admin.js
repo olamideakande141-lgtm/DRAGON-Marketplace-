@@ -222,7 +222,15 @@ export async function handleAdminApi(request, env) {
 
     if (path === "/admin-api/users" && request.method === "GET") {
       const q = (url.searchParams.get("q") || "").trim().replace(/^@/, "");
-      const rows = await env.DB.prepare(`SELECT telegram_id, username, first_name, joined_at, status FROM users WHERE telegram_id LIKE ? OR username LIKE ? ORDER BY joined_at DESC LIMIT 1000`).bind(`%${q}%`, `%${q}%`).all();
+      const rows = await env.DB.prepare(`
+        SELECT u.telegram_id, u.username, u.first_name, u.joined_at, u.status,
+               COALESCE(b.available, 0) AS available
+        FROM users u
+        LEFT JOIN balances b ON b.telegram_id = u.telegram_id
+        WHERE u.telegram_id LIKE ? OR u.username LIKE ? OR u.first_name LIKE ?
+        ORDER BY u.joined_at DESC
+        LIMIT 1000
+      `).bind(`%${q}%`, `%${q}%`, `%${q}%`).all();
       return Response.json({ results: rows.results || [] });
     }
 
@@ -230,7 +238,7 @@ export async function handleAdminApi(request, env) {
       const id = String(url.searchParams.get("id") || "");
       const user = await env.DB.prepare(`SELECT telegram_id, username, first_name, joined_at, status FROM users WHERE telegram_id = ?`).bind(id).first();
       if (!user) return Response.json({ error: "Not found" }, { status: 404 });
-      const balance = await env.DB.prepare(`SELECT available, test_credits FROM balances WHERE telegram_id = ?`).bind(id).first();
+      const balance = await env.DB.prepare(`SELECT available FROM balances WHERE telegram_id = ?`).bind(id).first();
       return Response.json({ user, balance: balance || { available: 0 } });
     }
 
@@ -241,14 +249,14 @@ export async function handleAdminApi(request, env) {
       const next = body.action === "reactivate" ? "active" : body.action === "suspend" ? "suspended" : null;
 
       if (!id || !next) return bad("Invalid request.");
-      if (reason.length < 5) return bad("Reason must be at least 5 characters.");
+      if (reason.length < 3) return bad("Reason must be at least 3 characters.");
       if (id === OWNER_ID) return bad("The owner account cannot be suspended.");
 
       const current = await env.DB.prepare(`SELECT status FROM users WHERE telegram_id = ?`).bind(id).first();
       if (!current) return Response.json({ error: "User not found" }, { status: 404 });
 
       await env.DB.prepare(`UPDATE users SET status = ? WHERE telegram_id = ?`).bind(next, id).run();
-      
+
       if (next === "active") {
         await env.DB.prepare(`UPDATE users SET earn_block_until = 0 WHERE telegram_id = ?`).bind(id).run();
         await env.DB.prepare(`UPDATE membership_watch SET status = 'pardoned' WHERE telegram_id = ? AND status = 'failed'`).bind(id).run();
@@ -267,7 +275,7 @@ export async function handleAdminApi(request, env) {
       const amount = Number(body.amount);
       const reason = String(body.reason || "").trim();
       const direction = body.direction === "debit" ? "debit" : "credit";
-      if (!id || !Number.isSafeInteger(amount) || amount <= 0 || reason.length < 5) return bad("Invalid data");
+      if (!id || !Number.isSafeInteger(amount) || amount <= 0 || reason.length < 3) return bad("Invalid data");
 
       const delta = direction === "debit" ? -amount : amount;
       const before = await env.DB.prepare(`SELECT available FROM balances WHERE telegram_id = ?`).bind(id).first();
@@ -277,8 +285,7 @@ export async function handleAdminApi(request, env) {
       await env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(id).run();
       await env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(delta, id).run();
       await env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(id, delta, `Admin ${direction}: ${reason}`).run();
-      
-      // NOTIFY THE USER
+
       const newBalance = prev + delta;
       if (direction === "credit") {
         await send(env, id, `💰 <b>Balance Credited!</b>\n\nAn admin has added <b>${amount.toLocaleString()} DRAGON</b> to your balance.\n\n<b>Reason:</b> ${esc(reason)}\n<b>New Balance:</b> ${newBalance.toLocaleString()} DRAGON`);
@@ -286,7 +293,7 @@ export async function handleAdminApi(request, env) {
         await send(env, id, `⚠️ <b>Balance Adjusted</b>\n\nAn admin has deducted <b>${amount.toLocaleString()} DRAGON</b> from your balance.\n\n<b>Reason:</b> ${esc(reason)}\n<b>New Balance:</b> ${newBalance.toLocaleString()} DRAGON`);
       }
 
-      return Response.json({ ok: true });
+      return Response.json({ ok: true, newBalance });
     }
 
     if (path === "/admin-api/submissions" && request.method === "GET") {
@@ -327,7 +334,7 @@ export async function handleAdminApi(request, env) {
     if (path === "/admin-api/broadcast" && request.method === "POST") {
       const { target, text, photo_url } = await request.json();
       if (!text && !photo_url) return bad("Text or Image URL required.");
-      
+
       let targets = [];
       if (target === 'chats') {
         const rows = await env.DB.prepare(`SELECT chat_id FROM bot_chats WHERE can_post = 1`).all();
