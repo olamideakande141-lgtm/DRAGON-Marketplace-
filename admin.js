@@ -1,6 +1,7 @@
 import { showBroadcastMenu, handleBroadcastCallback, handleBroadcastContent } from "./broadcast.js";
 
 const OWNER_ID = "8323896060";
+const MAIN_CHANNEL = "@DRAGONMarketplace";
 const bad = message => Response.json({ error: message }, { status: 400 });
 const esc = v => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -54,7 +55,7 @@ async function scalar(env, sql) {
   try { const row = await env.DB.prepare(sql).first(); return row ? Object.values(row)[0] || 0 : 0; } catch { return 0; }
 }
 
-// ---------- Submissions: approve / reject ----------
+// ---------- Submissions ----------
 async function approveSubmission(env, submissionId, { adminChatId = null } = {}) {
   const row = await env.DB.prepare(`SELECT s.id, s.task_id, s.telegram_id, s.status, t.reward, t.title, t.campaign_id, c.status AS campaign_status, c.advertiser_id FROM task_submissions s JOIN tasks t ON t.id = s.task_id JOIN campaigns c ON c.id = t.campaign_id WHERE s.id = ?`).bind(submissionId).first();
   if (!row || row.status !== "pending") return { ok: false };
@@ -119,7 +120,7 @@ export async function sweepExpiredSubmissions(env) {
   }
 }
 
-// ---------- Reports: pause / dismiss ----------
+// ---------- Reports ----------
 async function pauseTaskFromReport(env, chatId, reportId) {
   const report = await env.DB.prepare(`SELECT r.id, r.task_id, t.campaign_id, c.advertiser_id FROM task_reports r JOIN tasks t ON t.id = r.task_id JOIN campaigns c ON c.id = t.campaign_id WHERE r.id = ? AND r.status = 'open'`).bind(reportId).first();
   if (!report) return;
@@ -223,7 +224,7 @@ export async function handleAdminApi(request, env) {
     if (path === "/admin-api/users" && request.method === "GET") {
       const q = (url.searchParams.get("q") || "").trim().replace(/^@/, "");
       const rows = await env.DB.prepare(`
-        SELECT u.telegram_id, u.username, u.first_name, u.joined_at, u.status,
+        SELECT u.telegram_id, u.username, u.first_name, u.joined_at, u.status, u.new_user_credited,
                COALESCE(b.available, 0) AS available
         FROM users u
         LEFT JOIN balances b ON b.telegram_id = u.telegram_id
@@ -236,7 +237,7 @@ export async function handleAdminApi(request, env) {
 
     if (path === "/admin-api/user" && request.method === "GET") {
       const id = String(url.searchParams.get("id") || "");
-      const user = await env.DB.prepare(`SELECT telegram_id, username, first_name, joined_at, status FROM users WHERE telegram_id = ?`).bind(id).first();
+      const user = await env.DB.prepare(`SELECT telegram_id, username, first_name, joined_at, status, new_user_credited FROM users WHERE telegram_id = ?`).bind(id).first();
       if (!user) return Response.json({ error: "Not found" }, { status: 404 });
       const balance = await env.DB.prepare(`SELECT available FROM balances WHERE telegram_id = ?`).bind(id).first();
       return Response.json({ user, balance: balance || { available: 0 } });
@@ -365,8 +366,98 @@ export async function handleAdminApi(request, env) {
       return Response.json({ ok: true, sent });
     }
 
+    // ---------- FORCE CHANNELS ----------
+    if (path === "/admin-api/force-channels" && request.method === "GET") {
+      const extras = await env.DB.prepare(`SELECT id, username, title, created_at FROM force_channels ORDER BY id ASC`).all();
+      return Response.json({ main: MAIN_CHANNEL, extras: extras.results || [] });
+    }
+
+    if (path === "/admin-api/force-channels/add" && request.method === "POST") {
+      const body = await request.json();
+      let raw = String(body.username || "").trim();
+      if (!raw) return bad("Username required.");
+
+      // Accept @username or t.me/username
+      const m = raw.match(/^(?:https?:\/\/)?(?:t\.me\/)?@?([A-Za-z][A-Za-z0-9_]{4,})$/i);
+      if (!m) return bad("Enter a valid channel username or link.");
+      const username = "@" + m[1];
+
+      if (username.toLowerCase() === MAIN_CHANNEL.toLowerCase()) {
+        return bad("The main force channel cannot be modified or re-added.");
+      }
+
+      try {
+        await env.DB.prepare(`INSERT INTO force_channels (username, title) VALUES (?, ?)`).bind(username, body.title || "").run();
+      } catch {
+        return bad("This channel is already in the force list.");
+      }
+
+      await writeAudit(env, adminId, "force_channel_add", username, "", "added", "Admin added force channel");
+      return Response.json({ ok: true, username });
+    }
+
+    if (path === "/admin-api/force-channels/remove" && request.method === "POST") {
+      const body = await request.json();
+      const id = Number(body.id);
+      if (!id) return bad("Invalid id.");
+
+      const row = await env.DB.prepare(`SELECT username FROM force_channels WHERE id = ?`).bind(id).first();
+      if (!row) return bad("Force channel not found.");
+      if (row.username.toLowerCase() === MAIN_CHANNEL.toLowerCase()) return bad("The main force channel cannot be removed.");
+
+      await env.DB.prepare(`DELETE FROM force_channels WHERE id = ?`).bind(id).run();
+      await writeAudit(env, adminId, "force_channel_remove", row.username, "present", "removed", "Admin removed force channel");
+      return Response.json({ ok: true });
+    }
+
+    // ---------- BULK CREDIT NEW / 7-DAY USERS ----------
+    if (path === "/admin-api/bulk-credit" && request.method === "POST") {
+      const body = await request.json();
+      const amount = Number(body.amount);
+      const scope = body.scope === "7days" ? "7days" : "new";
+
+      if (!Number.isSafeInteger(amount) || amount <= 0) return bad("Amount must be a positive whole number.");
+
+      let rows;
+      if (scope === "7days") {
+        rows = await env.DB.prepare(`
+          SELECT telegram_id FROM users
+          WHERE new_user_credited = 0 AND joined_at >= datetime('now', '-7 days')
+        `).all();
+      } else {
+        rows = await env.DB.prepare(`
+          SELECT telegram_id FROM users WHERE new_user_credited = 0
+        `).all();
+      }
+
+      const users = rows.results || [];
+      let credited = 0;
+
+      for (const u of users) {
+        const uid = String(u.telegram_id);
+        const claim = await env.DB.prepare(`
+          UPDATE users SET new_user_credited = 1 WHERE telegram_id = ? AND new_user_credited = 0
+        `).bind(uid).run();
+        if (!claim.meta || claim.meta.changes !== 1) continue;
+
+        await env.DB.batch([
+          env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(uid),
+          env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(amount, uid),
+          env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`)
+            .bind(uid, amount, "Welcome bonus from admin")
+        ]);
+
+        await send(env, uid, `🎁 <b>Welcome Bonus!</b>\n\nAn admin has credited <b>${amount.toLocaleString()} DRAGON</b> to your main balance.\n\nStart earning more with /start`);
+        credited++;
+        if (credited % 20 === 0) await new Promise(r => setTimeout(r, 500));
+      }
+
+      await writeAudit(env, adminId, "bulk_credit_" + scope, "users", "", String(credited), "Credited " + amount + " DRAGON");
+      return Response.json({ ok: true, credited, amount, total: credited * amount });
+    }
+
     return Response.json({ error: "Not found" }, { status: 404 });
   } catch (err) {
-    return Response.json({ error: "Server error" }, { status: 500 });
+    return Response.json({ error: "Server error: " + String(err?.message || err) }, { status: 500 });
   }
 }
