@@ -1027,7 +1027,6 @@ async function handleDraftText(env, chatId, user, draft, text) {
       return sendMessage(env, chatId, `❌ <b>Insufficient balance.</b>\n\nNeed: ${fmt(extra)} DRAGON\nAvailable: ${fmt(available)} DRAGON`, cancelKeyboard());
     }
 
-    // Charge first (atomic)
     const move = await env.DB.prepare(`
       UPDATE balances SET available = available - ?, reserved = reserved + ?
       WHERE telegram_id = ? AND available >= ?
@@ -1131,13 +1130,6 @@ async function handleAction(env, chatId, user, action) {
   }
 
   if (action === "earn") {
-    if (!user.is_premium) {
-      return sendMessage(env, chatId,
-        "⭐ <b>Premium Only</b>\n\n" +
-        "⚡ Earn DRAGON is available only for <b>Telegram Premium</b> users.\n\n" +
-        "Upgrade to Telegram Premium to unlock all earning tasks."
-      );
-    }
     const blockedUntil = await earnBlockedUntil(env, user.id);
     if (blockedUntil) return sendMessage(env, chatId, earnBlockText(blockedUntil));
     return showEarnMenu(env, chatId, user);
@@ -1199,13 +1191,6 @@ async function handleCallback(env, callback, ctx) {
 
   if (!(await isMember(env, user.id))) return showJoinMessage(env, chatId);
   await registerUser(env, user);
-
-  // Premium-only gate for all Earn callbacks
-  if (data.startsWith("earn_") || data.startsWith("view_") || data.startsWith("task_check_")) {
-    if (!user.is_premium) {
-      return sendMessage(env, chatId, "⭐ <b>Premium Only</b>\n\nEarn tasks are for <b>Telegram Premium</b> users only.");
-    }
-  }
 
   if (data === "earn_views" || data.startsWith("view_")) return handleViewCallback(env, chatId, user, data, ctx);
 
