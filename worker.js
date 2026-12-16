@@ -125,10 +125,30 @@ function cancelKeyboard() {
   return { inline_keyboard: [[{ text: "✖️ Cancel", callback_data: "promo_cancel" }]] };
 }
 
-async function isMember(env, userId) {
-  const result = await telegram(env, "getChatMember", { chat_id: CHANNEL, user_id: userId });
+// ---------- FORCE CHANNELS (Main + Extra) ----------
+async function getExtraForceChannels(env) {
+  try {
+    const rows = await env.DB.prepare(`SELECT id, username, title FROM force_channels ORDER BY id ASC`).all();
+    return rows.results || [];
+  } catch {
+    return [];
+  }
+}
+
+async function isMemberSingle(env, chatUsername, userId) {
+  const chatId = chatUsername.startsWith("@") ? chatUsername : "@" + chatUsername;
+  const result = await telegram(env, "getChatMember", { chat_id: chatId, user_id: userId });
   if (!result.ok) return false;
   return ["member", "administrator", "creator"].includes(result.result.status);
+}
+
+async function isAllMembers(env, userId) {
+  if (!(await isMemberSingle(env, CHANNEL, userId))) return false;
+  const extras = await getExtraForceChannels(env);
+  for (const ch of extras) {
+    if (!(await isMemberSingle(env, ch.username, userId))) return false;
+  }
+  return true;
 }
 
 async function registerUser(env, user, referrer = null) {
@@ -175,6 +195,18 @@ function earnBlockText(until) {
 
 async function showJoinMessage(env, chatId, firstName = "") {
   const name = firstName ? `, <b>${esc(firstName)}</b>` : "";
+  const extras = await getExtraForceChannels(env);
+
+  const buttons = [];
+  buttons.push([{ text: "📢 Join Official Channel", url: "https://t.me/DRAGONMarketplace" }]);
+
+  for (const ch of extras) {
+    const label = ch.title ? `📢 Join ${ch.title}` : `📢 Join ${ch.username}`;
+    buttons.push([{ text: label, url: "https://t.me/" + ch.username.replace(/^@/, "") }]);
+  }
+
+  buttons.push([{ text: "✅ I Have Joined", callback_data: "check_join" }]);
+
   return sendMessage(
     env,
     chatId,
@@ -193,14 +225,9 @@ async function showJoinMessage(env, chatId, firstName = "") {
     `✅ Instant balance credit\n` +
     `✅ 14-day protection for advertisers\n` +
     `✅ 24/7 real human support\n\n` +
-    `📢 <b>Step 1:</b> Join our official channel below to verify your account.\n` +
+    `📢 <b>Step 1:</b> Join ${extras.length ? "all required channels" : "our official channel"} below to verify your account.\n` +
     `📢 <b>Step 2:</b> Tap <b>✅ I Have Joined</b> and start earning.`,
-    {
-      inline_keyboard: [
-        [{ text: "📢 Join Official Channel", url: "https://t.me/DRAGONMarketplace" }],
-        [{ text: "✅ I Have Joined", callback_data: "check_join" }]
-      ]
-    }
+    { inline_keyboard: buttons }
   );
 }
 
@@ -229,7 +256,7 @@ async function getBalance(env, userId) {
   return env.DB.prepare(`SELECT available, reserved FROM balances WHERE telegram_id = ?`).bind(String(userId)).first();
 }
 
-// ---------- VIEWS LOGIC (Forwarded post + 10s silent auto-credit) ----------
+// ---------- VIEWS LOGIC ----------
 const VIEW_WAIT_SEC = 10;
 
 async function liveViewTasks(env) {
@@ -1255,12 +1282,14 @@ async function handleCallback(env, callback, ctx) {
   if (data.startsWith("proof_report_")) return promptReport(env, chatId, user, data.replace("proof_report_", ""));
 
   if (data === "check_join") {
-    if (!(await isMember(env, user.id))) return sendMessage(env, chatId, "❌ Join the channel first.");
+    if (!(await isAllMembers(env, user.id))) {
+      return sendMessage(env, chatId, "❌ Please join all required channels first, then tap ✅ I Have Joined again.");
+    }
     await registerUser(env, user);
     return showHome(env, chatId, user.id, user.first_name);
   }
 
-  if (!(await isMember(env, user.id))) return showJoinMessage(env, chatId, user.first_name);
+  if (!(await isAllMembers(env, user.id))) return showJoinMessage(env, chatId, user.first_name);
   await registerUser(env, user);
 
   if (data === "earn_views" || data.startsWith("view_")) return handleViewCallback(env, chatId, user, data, ctx);
@@ -1310,7 +1339,7 @@ async function handleMessage(env, message) {
     const referrer = text.split(/\s+/)[1] || null;
     await deleteDraft(env, user.id);
     await env.DB.prepare(`DELETE FROM proof_upload_drafts WHERE telegram_id = ?`).bind(String(user.id)).run();
-    if (!(await isMember(env, user.id))) {
+    if (!(await isAllMembers(env, user.id))) {
       await registerUser(env, user, referrer);
       return showJoinMessage(env, chatId, user.first_name);
     }
@@ -1318,7 +1347,7 @@ async function handleMessage(env, message) {
     return showHome(env, chatId, user.id, user.first_name);
   }
 
-  if (!(await isMember(env, user.id))) return showJoinMessage(env, chatId, user.first_name);
+  if (!(await isAllMembers(env, user.id))) return showJoinMessage(env, chatId, user.first_name);
   await registerUser(env, user);
 
   if (MENU[text]) {
