@@ -11,7 +11,7 @@ const CATEGORIES = {
   views:     { label: "👁 Views",          kind: "view",           verifiable: true },
   reactions: { label: "❤️ Reactions",      kind: "reaction",       verifiable: true },
   miniapp:   { label: "🧩 Mini App Tasks", kind: "miniapp_action", verifiable: true },
-  boost:     { label: "⚡ Boost",          kind: "boost",          verifiable: false }
+  boost:     { label: "⚡ Boost",          kind: "boost",          verifiable: true }
 };
 
 async function tgCall(env, method, data) {
@@ -51,17 +51,31 @@ export async function recordReaction(env, reaction) {
 }
 
 async function liveTasks(env, kind) {
+  let whereKind;
+  const binds = [];
+
+  if (kind === "boost") {
+    whereKind = `c.campaign_type IN ('premium7','premium30') AND t.kind = 'join'`;
+    binds.push(TASK_LIST_LIMIT);
+  } else if (kind === "join") {
+    whereKind = `t.kind = 'join' AND c.campaign_type NOT IN ('premium7','premium30')`;
+    binds.push(TASK_LIST_LIMIT);
+  } else {
+    whereKind = `t.kind = ?`;
+    binds.push(kind, TASK_LIST_LIMIT);
+  }
+
   const rows = await env.DB.prepare(`
     SELECT t.id, t.title, t.chat_username, t.reward, t.kind, t.message_id
     FROM tasks t
     JOIN campaigns c ON c.id = t.campaign_id
     JOIN campaign_reserves r ON r.campaign_id = c.id
-    WHERE t.status = 'active' AND t.kind = ?
+    WHERE t.status = 'active' AND ${whereKind}
       AND c.status = 'active' AND r.status = 'active'
       AND r.spent + t.reward <= r.reserved
     ORDER BY t.id DESC
     LIMIT ?
-  `).bind(kind, TASK_LIST_LIMIT).all();
+  `).bind(...binds).all();
   return rows.results || [];
 }
 
@@ -137,8 +151,12 @@ export async function showEarnMenu(env, chatId, user) {
   for (const key of Object.keys(CATEGORIES)) {
     const cat = CATEGORIES[key];
 
-    if (!cat.verifiable) {
-      counts[key] = 0;
+    if (key === "boost") {
+      if (!user.is_premium) {
+        counts[key] = 0;
+        continue;
+      }
+      counts[key] = (await openTasksFor(env, await liveTasks(env, "boost"), user)).length;
       continue;
     }
 
@@ -177,7 +195,7 @@ export async function showEarnMenu(env, chatId, user) {
         { text: `🧩 Mini Apps · ${counts.miniapp}`, callback_data: "earn_cat_miniapp" }
       ],
       [
-        { text: `⚡ Boost · ${counts.boost}`, callback_data: "earn_cat_boost" }
+        { text: `⚡ Boost · ${counts.boost} ⭐`, callback_data: "earn_cat_boost" }
       ]
     ]
   };
@@ -193,6 +211,16 @@ export async function showEarnMenu(env, chatId, user) {
 export async function showCategory(env, chatId, user, key) {
   const cat = CATEGORIES[key];
   if (!cat) return send(env, chatId, "Unknown category.");
+
+  if (key === "boost" && !user.is_premium) {
+    return send(
+      env,
+      chatId,
+      "⭐ <b>Premium Boost is for Telegram Premium users only</b>\n\n" +
+      "Upgrade to Telegram Premium to access ⚡ Boost tasks.",
+      { inline_keyboard: [[{ text: "⬅️ Back to categories", callback_data: "earn_back" }]] }
+    );
+  }
 
   if (key === "views") {
     return send(
@@ -211,21 +239,15 @@ export async function showCategory(env, chatId, user, key) {
   if (key === "bots")    return listProofTasks(env, chatId, user, "bot");
   if (key === "miniapp") return listProofTasks(env, chatId, user, "miniapp");
 
-  if (!cat.verifiable) {
-    return send(
-      env,
-      chatId,
-      `${cat.label}\n\nThis category is coming soon. Its tasks cannot be verified yet, so no reward is offered.`,
-      { inline_keyboard: [[{ text: "⬅️ Back to categories", callback_data: "earn_back" }]] }
-    );
-  }
-
   let tasks;
   let intro;
 
   if (key === "reactions") {
     tasks = await openReactionsFor(env, await liveTasks(env, "reaction"), user);
     intro = "1. Tap the post and react to it with a normal (not anonymous) reaction.\n2. Come back and tap ✅ Check.";
+  } else if (key === "boost") {
+    tasks = await openTasksFor(env, await liveTasks(env, "boost"), user);
+    intro = "⭐ <b>Premium Boost</b>\n1. Tap the channel and join.\n2. Come back and tap ✅ Check.\n\nYou must stay in the channel for the required 7 or 30 days.";
   } else {
     tasks = await openTasksFor(env, await liveTasks(env, cat.kind), user);
     intro = "1. Tap the task and join.\n2. Come back and tap ✅ Check.";
@@ -286,7 +308,7 @@ export async function checkTask(env, chatId, user, taskId) {
   const isPremiumBoost = campType === "premium7" || campType === "premium30";
 
   if (isPremiumBoost && !user.is_premium) {
-    return send(env, chatId, "⭐ This Premium Boost task is available only for <b>Telegram Premium</b> users.");
+    return send(env, chatId, "⭐ This Boost task is available only for <b>Telegram Premium</b> users.");
   }
 
   const done = await env.DB.prepare(`
