@@ -17,12 +17,14 @@ const SUBSCRIBER_MIN_QTY = 50;
 const QTY_PRESETS = [50, 100, 250, 500, 1000];
 
 const CAMPAIGN_TYPES = {
-  channel:  { label: "📢 Channel Promotion",  kind: "publishable", unit: 750 },
-  group:    { label: "👥 Group Promotion",    kind: "publishable", unit: 750 },
-  views:    { label: "👁 Post Views",         kind: "publishable", unit: 150 },
-  reactions:{ label: "❤️ Post Reactions",     kind: "reaction",    unit: 250 },
-  bot:      { label: "🤖 Bot Promotion",      kind: "publishable", unit: 2500 },
-  miniapp:  { label: "🧩 Mini App Promotion", kind: "publishable", unit: 3000 }
+  channel:   { label: "📢 Channel Promotion",       kind: "publishable", unit: 750 },
+  group:     { label: "👥 Group Promotion",         kind: "publishable", unit: 750 },
+  views:     { label: "👁 Post Views",              kind: "publishable", unit: 150 },
+  reactions: { label: "❤️ Post Reactions",          kind: "reaction",    unit: 250 },
+  bot:       { label: "🤖 Bot Promotion",           kind: "publishable", unit: 2500 },
+  miniapp:   { label: "🧩 Mini App Promotion",      kind: "publishable", unit: 3000 },
+  premium7:  { label: "⚡ Premium Boost (7 days)",  kind: "publishable", unit: 25000 },
+  premium30: { label: "⚡ Premium Boost (30 days)", kind: "publishable", unit: 45000 }
 };
 
 const MENU = {
@@ -344,7 +346,7 @@ function validateDestination(type, raw) {
   let text = String(raw || "").trim();
   text = text.split('?')[0];
 
-  if (type === "channel" || type === "group") {
+  if (type === "channel" || type === "group" || type === "premium7" || type === "premium30") {
     const m = text.match(/^(?:https:\/\/)?t\.me\/([A-Za-z][A-Za-z0-9_]{4,})$|^@([A-Za-z][A-Za-z0-9_]{4,})$/i);
     return m ? "https://t.me/" + (m[1] || m[2]) : null;
   }
@@ -410,7 +412,6 @@ async function deleteDraft(env, id) {
   await env.DB.prepare(`DELETE FROM promo_drafts WHERE telegram_id = ?`).bind(String(id)).run();
 }
 
-// PIC 2: What do you want to promote?
 async function showPromoteMainMenu(env, chatId, user) {
   const id = String(user.id);
   const balance = await getBalance(env, id);
@@ -426,7 +427,7 @@ async function showPromoteMainMenu(env, chatId, user) {
         { text: "🤖 Bot", callback_data: "promo_type_bot" }
       ],
       [
-        { text: "🧩 Mini App", callback_data: "promo_type_miniapp" },
+        { text: "⚡ Premium boost", callback_data: "promo_type_premium" },
         { text: "❤️ Reactions", callback_data: "promo_type_reactions" }
       ],
       [{ text: "⚙️ Auto-task settings", callback_data: "promo_autotask" }],
@@ -445,7 +446,22 @@ async function showPromoteMainMenu(env, chatId, user) {
   );
 }
 
-// PIC 1: Manage your tasks
+async function showPremiumBoostChoice(env, chatId) {
+  return sendMessage(env, chatId,
+    "⚡ <b>Premium Boost</b>\n\n" +
+    "Choose duration for Premium subscribers:\n\n" +
+    "• <b>7 Days</b> — 25,000 DRAGON / subscriber\n" +
+    "• <b>30 Days</b> — 45,000 DRAGON / subscriber",
+    {
+      inline_keyboard: [
+        [{ text: "⚡ 7 Days — 25,000 DRAGON/sub", callback_data: "promo_type_premium7" }],
+        [{ text: "⚡ 30 Days — 45,000 DRAGON/sub", callback_data: "promo_type_premium30" }],
+        [{ text: "✖️ Cancel", callback_data: "promo_cancel" }]
+      ]
+    }
+  );
+}
+
 async function showMyTasksMenu(env, chatId, user) {
   const id = String(user.id);
   const balance = await getBalance(env, id);
@@ -462,12 +478,11 @@ async function showMyTasksMenu(env, chatId, user) {
 
   const joinStats = await env.DB.prepare(`
     SELECT COUNT(*) AS cnt, COALESCE(SUM(c.total_cost),0) AS budget
-    FROM campaigns c WHERE c.advertiser_id = ? AND c.campaign_type IN ('channel','group','reactions') AND c.status = 'active'
+    FROM campaigns c WHERE c.advertiser_id = ? AND c.campaign_type IN ('channel','group','reactions','premium7','premium30') AND c.status = 'active'
   `).bind(id).first();
 
   const rows = [];
 
-  // Only show summary row if active count > 0 (fixes deleted showing 0 - 0)
   if (Number(viewsStats?.cnt) > 0) {
     rows.push([{ text: `▶️ 👁 ${fmt(viewsStats.cnt)} - ${fmt(viewsStats.budget)} 💰`, callback_data: "promo_list_views" }]);
   }
@@ -491,7 +506,7 @@ async function showMyTasksMenu(env, chatId, user) {
     { text: "⬅️ Back", callback_data: "promote" }
   ]);
 
-  const noActiveNote = rows.length <= 7 && Number(viewsStats?.cnt) === 0 && Number(botStats?.cnt) === 0 && Number(joinStats?.cnt) === 0
+  const noActiveNote = Number(viewsStats?.cnt) === 0 && Number(botStats?.cnt) === 0 && Number(joinStats?.cnt) === 0
     ? "No active tasks.\n\n"
     : "";
 
@@ -520,7 +535,7 @@ async function showTaskList(env, chatId, user, filterStatus = 'active', typeFilt
 
   if (typeFilter === 'view') sql += ` AND c.campaign_type = 'views'`;
   else if (typeFilter === 'bot') sql += ` AND c.campaign_type IN ('bot','miniapp')`;
-  else if (typeFilter === 'join') sql += ` AND c.campaign_type IN ('channel','group','reactions')`;
+  else if (typeFilter === 'join') sql += ` AND c.campaign_type IN ('channel','group','reactions','premium7','premium30')`;
 
   sql += ` ORDER BY c.id DESC LIMIT 15`;
 
@@ -549,7 +564,8 @@ async function showTaskList(env, chatId, user, filterStatus = 'active', typeFilt
       c.campaign_type === 'views' ? '👁' :
       c.campaign_type === 'reactions' ? '❤️' :
       c.campaign_type === 'bot' ? '🤖' :
-      c.campaign_type === 'miniapp' ? '🧩' : '📢';
+      c.campaign_type === 'miniapp' ? '🧩' :
+      c.campaign_type === 'premium7' || c.campaign_type === 'premium30' ? '⚡' : '📢';
     const st = c.status === 'active' ? '▶️' : c.status === 'paused' ? '⏸' : '✅';
     return [{ text: `${st} #${c.id} ${icon} ${fmt(done)}/${fmt(c.quantity)} · ${fmt(c.total_cost)}💰`, callback_data: `promo_task_${c.id}` }];
   });
@@ -560,7 +576,7 @@ async function showTaskList(env, chatId, user, filterStatus = 'active', typeFilt
   return sendMessage(env, chatId, `📋 <b>${title}</b>`, { inline_keyboard: buttons });
 }
 
-async function showTaskDetail(env, chatId, user, campaignId) {
+async function showTaskDetail(env, chatId, user, campaignId, note = "") {
   const id = String(user.id);
   const c = await env.DB.prepare(`
     SELECT c.*, COALESCE(r.reserved, 0) AS reserved, COALESCE(r.spent, 0) AS spent
@@ -582,13 +598,16 @@ async function showTaskDetail(env, chatId, user, campaignId) {
     c.campaign_type === 'views' ? 'post views' :
     c.campaign_type === 'reactions' ? 'reactions' :
     c.campaign_type === 'bot' ? 'bot starts' :
-    c.campaign_type === 'miniapp' ? 'mini app actions' : 'members';
+    c.campaign_type === 'miniapp' ? 'mini app actions' :
+    c.campaign_type === 'premium7' ? 'Premium 7d subscribers' :
+    c.campaign_type === 'premium30' ? 'Premium 30d subscribers' : 'members';
 
   const postUrl = c.destination.startsWith('http')
     ? c.destination
     : 'https://t.me/' + String(c.destination).replace(/^@/, '');
 
   let text =
+    (note ? note + "\n\n" : "") +
     `📋 <b>Task #${c.id}</b>\n` +
     `Status: ${statusIcon}\n` +
     `🔍 <b>Task Details:</b>\n` +
@@ -708,6 +727,20 @@ async function askDestination(env, chatId, campaignType) {
     return sendMessage(env, chatId, "Step 2 of 6: send the Mini App link, for example <code>t.me/YourBot/appname</code>.\n\nUsers will open the Mini App and submit screenshots of the screens you describe. No admin rights are needed.", cancelKeyboard());
   }
 
+  if (campaignType === "premium7" || campaignType === "premium30") {
+    const days = campaignType === "premium7" ? "7" : "30";
+    return sendMessage(env, chatId,
+      `Step 2 of 6: send the channel link for Premium Boost (${days} days).\n\n` +
+      `<b>First, add the bot as admin:</b>\n` +
+      `1. Open your channel in Telegram.\n` +
+      `2. Tap the channel name → <b>Administrators</b> → <b>Add Administrator</b>.\n` +
+      `3. Search for <b>@dragon_promotion_bot</b> and select it.\n` +
+      `4. Turn on <b>View members</b>, then save.\n\n` +
+      `Then send the link, for example <code>t.me/yourchannel</code> or <code>@yourchannel</code>.`,
+      cancelKeyboard()
+    );
+  }
+
   const place = campaignType === "channel" ? "channel" : "group";
   const example = place === "channel" ? "yourchannel" : "yourgroup";
   return sendMessage(env, chatId,
@@ -778,6 +811,7 @@ async function createCampaign(env, chatId, user) {
   let username = null, postId = null;
   const isReaction = d.campaign_type === "reactions";
   const isView = d.campaign_type === "views";
+  const isPremiumBoost = d.campaign_type === "premium7" || d.campaign_type === "premium30";
   const isProofKind = d.campaign_type === "bot" || d.campaign_type === "miniapp";
 
   if (isReaction || isView) {
@@ -815,6 +849,8 @@ async function createCampaign(env, chatId, user) {
     else if (isView) { taskTitle = "View @" + username + " post " + postId; taskKind = "view"; }
     else if (d.campaign_type === "bot") { taskTitle = "Start @" + username; taskKind = "bot_start"; }
     else if (d.campaign_type === "miniapp") { taskTitle = "Use @" + username + " Mini App"; taskKind = "miniapp_action"; }
+    else if (d.campaign_type === "premium7") { taskTitle = "⚡ Premium Boost @" + username + " (7d)"; taskKind = "join"; }
+    else if (d.campaign_type === "premium30") { taskTitle = "⚡ Premium Boost @" + username + " (30d)"; taskKind = "join"; }
     else { taskTitle = "Join @" + username; taskKind = "join"; }
 
     const taskResult = await env.DB.prepare(`
@@ -893,6 +929,8 @@ function pricingText() {
     "Post reactions: 250 DRAGON each\n" +
     "Bot start: 2,500 DRAGON each\n" +
     "Mini App action: 3,000 DRAGON each\n" +
+    "⚡ Premium Boost 7 days: 25,000 DRAGON / subscriber\n" +
+    "⚡ Premium Boost 30 days: 45,000 DRAGON / subscriber\n" +
     `Minimum order: ${SUBSCRIBER_MIN_QTY}\n\nExample: 50 channel members = 37,500 DRAGON`;
 }
 
@@ -902,6 +940,7 @@ async function handlePromoCallback(env, chatId, user, data) {
   if (data === "promo_new") return startCampaign(env, chatId, user);
   if (data === "promo_pricing") return sendMessage(env, chatId, pricingText(), { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promo_mytasks" }]] });
   if (data === "promo_autotask") return sendMessage(env, chatId, "⚙️ <b>Auto-task settings</b>\n\nComing soon.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promote" }]] });
+  if (data === "promo_type_premium") return showPremiumBoostChoice(env, chatId);
 
   if (data === "promo_status_active") return showTaskList(env, chatId, user, 'active');
   if (data === "promo_status_completed") return showTaskList(env, chatId, user, 'completed');
@@ -965,22 +1004,52 @@ async function handleDraftText(env, chatId, user, draft, text) {
       return sendMessage(env, chatId, "❌ Enter a whole number above 0.", cancelKeyboard());
     }
     const cid = Number(draft.destination);
-    const c = await env.DB.prepare(`SELECT id, unit_price, status FROM campaigns WHERE id = ? AND advertiser_id = ?`).bind(cid, String(user.id)).first();
+    const c = await env.DB.prepare(`SELECT id, campaign_type, unit_price, status FROM campaigns WHERE id = ? AND advertiser_id = ?`).bind(cid, String(user.id)).first();
     if (!c) { await deleteDraft(env, user.id); return showMyTasksMenu(env, chatId, user); }
-
-    const extra = n * Number(c.unit_price);
-    const move = await env.DB.prepare(`UPDATE balances SET available = available - ?, reserved = reserved + ? WHERE telegram_id = ? AND available >= ?`).bind(extra, extra, String(user.id), extra).run();
-    if (!move.meta || move.meta.changes !== 1) {
-      return sendMessage(env, chatId, `❌ Insufficient balance. Need ${fmt(extra)} DRAGON.`, cancelKeyboard());
+    if (c.status !== 'active' && c.status !== 'paused') {
+      await deleteDraft(env, user.id);
+      return sendMessage(env, chatId, "❌ This task can no longer be edited.", { inline_keyboard: [[{ text: "📋 My Tasks", callback_data: "promo_mytasks" }]] });
     }
 
-    await env.DB.batch([
-      env.DB.prepare(`UPDATE campaigns SET quantity = quantity + ?, total_cost = total_cost + ? WHERE id = ?`).bind(n, extra, cid),
-      env.DB.prepare(`UPDATE campaign_reserves SET reserved = reserved + ? WHERE campaign_id = ?`).bind(extra, cid),
-      env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(String(user.id), -extra, "Add execution to task #" + cid)
-    ]);
+    const fallbackUnit = CAMPAIGN_TYPES[c.campaign_type]?.unit || 0;
+    const unitPrice = Number(c.unit_price) || fallbackUnit;
+    if (!unitPrice || unitPrice <= 0) {
+      await deleteDraft(env, user.id);
+      return sendMessage(env, chatId, "❌ Task price is invalid. Please delete and recreate the task.", cancelKeyboard());
+    }
+
+    const extra = n * unitPrice;
+    const uid = String(user.id);
+
+    const bal = await env.DB.prepare(`SELECT available FROM balances WHERE telegram_id = ?`).bind(uid).first();
+    const available = Number(bal?.available || 0);
+    if (available < extra) {
+      return sendMessage(env, chatId, `❌ <b>Insufficient balance.</b>\n\nNeed: ${fmt(extra)} DRAGON\nAvailable: ${fmt(available)} DRAGON`, cancelKeyboard());
+    }
+
+    // Charge first (atomic)
+    const move = await env.DB.prepare(`
+      UPDATE balances SET available = available - ?, reserved = reserved + ?
+      WHERE telegram_id = ? AND available >= ?
+    `).bind(extra, extra, uid, extra).run();
+
+    if (!move.meta || move.meta.changes !== 1) {
+      return sendMessage(env, chatId, `❌ <b>Insufficient balance.</b>\n\nNeed: ${fmt(extra)} DRAGON`, cancelKeyboard());
+    }
+
+    try {
+      await env.DB.batch([
+        env.DB.prepare(`UPDATE campaigns SET quantity = quantity + ?, total_cost = total_cost + ?, unit_price = ? WHERE id = ?`).bind(n, extra, unitPrice, cid),
+        env.DB.prepare(`UPDATE campaign_reserves SET reserved = reserved + ? WHERE campaign_id = ? AND status = 'active'`).bind(extra, cid),
+        env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(uid, -extra, "Add execution to task #" + cid)
+      ]);
+    } catch (err) {
+      await env.DB.prepare(`UPDATE balances SET available = available + ?, reserved = reserved - ? WHERE telegram_id = ?`).bind(extra, extra, uid).run();
+      return sendMessage(env, chatId, "❌ Failed to add execution. Balance refunded.\n\n" + esc(String(err?.message || err)), cancelKeyboard());
+    }
+
     await deleteDraft(env, user.id);
-    return showTaskDetail(env, chatId, user, cid);
+    return showTaskDetail(env, chatId, user, cid, `✅ Added <b>${fmt(n)}</b> units for <b>${fmt(extra)} DRAGON</b>.\nNew available balance: <b>${fmt(available - extra)} DRAGON</b>.`);
   }
 
   if (draft.step === "destination") {
@@ -993,7 +1062,7 @@ async function handleDraftText(env, chatId, user, draft, text) {
       if (!(await botIsAdminIn(env, normalized))) return sendMessage(env, chatId, "❌ Bot is not admin.", cancelKeyboard());
     } else if (draft.campaign_type !== "bot" && draft.campaign_type !== "miniapp") {
       if (!(await botIsAdminIn(env, normalized))) {
-        const place = draft.campaign_type === "channel" ? "channel" : "group";
+        const place = "channel";
         return sendMessage(env, chatId, `❌ Bot is not an admin of that ${place}. Add it with View members turned on.`, cancelKeyboard());
       }
     }
@@ -1062,6 +1131,13 @@ async function handleAction(env, chatId, user, action) {
   }
 
   if (action === "earn") {
+    if (!user.is_premium) {
+      return sendMessage(env, chatId,
+        "⭐ <b>Premium Only</b>\n\n" +
+        "⚡ Earn DRAGON is available only for <b>Telegram Premium</b> users.\n\n" +
+        "Upgrade to Telegram Premium to unlock all earning tasks."
+      );
+    }
     const blockedUntil = await earnBlockedUntil(env, user.id);
     if (blockedUntil) return sendMessage(env, chatId, earnBlockText(blockedUntil));
     return showEarnMenu(env, chatId, user);
@@ -1123,6 +1199,13 @@ async function handleCallback(env, callback, ctx) {
 
   if (!(await isMember(env, user.id))) return showJoinMessage(env, chatId);
   await registerUser(env, user);
+
+  // Premium-only gate for all Earn callbacks
+  if (data.startsWith("earn_") || data.startsWith("view_") || data.startsWith("task_check_")) {
+    if (!user.is_premium) {
+      return sendMessage(env, chatId, "⭐ <b>Premium Only</b>\n\nEarn tasks are for <b>Telegram Premium</b> users only.");
+    }
+  }
 
   if (data === "earn_views" || data.startsWith("view_")) return handleViewCallback(env, chatId, user, data, ctx);
 
