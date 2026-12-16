@@ -1,8 +1,4 @@
-// Earn menu by category.
-// Channels/Groups use live membership check.
-// Reactions use reaction_events (see recordReaction).
-// Views route to the view flow (views.js / viewflow.js).
-// Bot & Mini App tasks use the proof-upload flow (verify.js).
+// tasks.js
 import { listProofTasks } from "./verify.js";
 
 const TASK_LIST_LIMIT = 20;
@@ -35,14 +31,12 @@ async function send(env, chatId, text, keyboard = null) {
   return tgCall(env, "sendMessage", data);
 }
 
-// true = member, false = not a member, null = could not verify
 async function membership(env, chatUsername, userId) {
   const r = await tgCall(env, "getChatMember", { chat_id: "@" + chatUsername, user_id: userId });
   if (!r.ok) return null;
   return ["member", "administrator", "creator"].includes(r.result.status);
 }
 
-// Records a reaction from Telegram. Only non-anonymous, added reactions are kept.
 export async function recordReaction(env, reaction) {
   const chatUsername = reaction.chat && reaction.chat.username;
   const userId = reaction.user && reaction.user.id;
@@ -56,7 +50,6 @@ export async function recordReaction(env, reaction) {
   `).bind(chatUsername, reaction.message_id, String(userId)).run();
 }
 
-// Live tasks of a kind that still have funds in their campaign reserve.
 async function liveTasks(env, kind) {
   const rows = await env.DB.prepare(`
     SELECT t.id, t.title, t.chat_username, t.reward, t.kind, t.message_id
@@ -72,7 +65,6 @@ async function liveTasks(env, kind) {
   return rows.results || [];
 }
 
-// Join tasks the user has not completed and is not already a member of.
 async function openTasksFor(env, tasks, user) {
   const open = [];
   for (const t of tasks) {
@@ -89,7 +81,6 @@ async function openTasksFor(env, tasks, user) {
   return open;
 }
 
-// Reaction tasks the user has not completed.
 async function openReactionsFor(env, tasks, user) {
   const open = [];
   for (const t of tasks) {
@@ -97,13 +88,11 @@ async function openReactionsFor(env, tasks, user) {
       SELECT 1 FROM task_claims WHERE task_id = ? AND telegram_id = ?
     `).bind(t.id, String(user.id)).first();
     if (done) continue;
-
     open.push(t);
   }
   return open;
 }
 
-// Live view tasks the user has not claimed yet (for Earn menu count).
 async function openViewsFor(env, user) {
   const tasks = await liveTasks(env, "view");
   const open = [];
@@ -123,7 +112,6 @@ async function openViewsFor(env, user) {
   return open;
 }
 
-// NEW: proof tasks (bot / mini app) the user has not yet submitted and does not own.
 async function openProofTasksFor(env, user, kind) {
   const tasks = await liveTasks(env, kind);
   const open = [];
@@ -143,7 +131,6 @@ async function openProofTasksFor(env, user, kind) {
   return open;
 }
 
-// Main Earn screen: category buttons with live counts.
 export async function showEarnMenu(env, chatId, user) {
   const counts = {};
 
@@ -203,7 +190,6 @@ export async function showEarnMenu(env, chatId, user) {
   );
 }
 
-// One category: show tasks, or "coming soon" if it cannot be verified yet.
 export async function showCategory(env, chatId, user, key) {
   const cat = CATEGORIES[key];
   if (!cat) return send(env, chatId, "Unknown category.");
@@ -222,7 +208,6 @@ export async function showCategory(env, chatId, user, key) {
     );
   }
 
-  // Bot / Mini App tasks go through the proof-upload flow in verify.js
   if (key === "bots")    return listProofTasks(env, chatId, user, "bot");
   if (key === "miniapp") return listProofTasks(env, chatId, user, "miniapp");
 
@@ -286,12 +271,22 @@ export async function checkTask(env, chatId, user, taskId) {
   const userId = String(user.id);
 
   const t = await env.DB.prepare(`
-    SELECT id, title, chat_username, reward, status, kind, campaign_id, message_id
-    FROM tasks WHERE id = ?
+    SELECT t.id, t.title, t.chat_username, t.reward, t.status, t.kind, t.campaign_id, t.message_id,
+           c.campaign_type
+    FROM tasks t
+    LEFT JOIN campaigns c ON c.id = t.campaign_id
+    WHERE t.id = ?
   `).bind(Number(taskId)).first();
 
   if (!t || t.status !== "active" || (t.kind !== "join" && t.kind !== "reaction") || !t.campaign_id) {
     return send(env, chatId, "This task is no longer available.");
+  }
+
+  const campType = t.campaign_type || "";
+  const isPremiumBoost = campType === "premium7" || campType === "premium30";
+
+  if (isPremiumBoost && !user.is_premium) {
+    return send(env, chatId, "⭐ This Premium Boost task is available only for <b>Telegram Premium</b> users.");
   }
 
   const done = await env.DB.prepare(`
@@ -371,25 +366,26 @@ export async function checkTask(env, chatId, user, taskId) {
 
   const steps = [
     env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(userId),
-
-    env.DB.prepare(`
-      UPDATE balances SET available = available + ? WHERE telegram_id = ?
-    `).bind(t.reward, userId),
-
-    env.DB.prepare(`
-      UPDATE balances SET reserved = reserved - ? WHERE telegram_id = ?
-    `).bind(t.reward, String(reserve.advertiser_id)),
-
-    env.DB.prepare(`
-      INSERT INTO ledger (telegram_id, amount, description, created_at)
-      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-    `).bind(userId, t.reward, "Task reward: " + t.title),
-
-    env.DB.prepare(`
-      UPDATE referrals SET reward_status = 'qualified', qualified_at = CURRENT_TIMESTAMP
-      WHERE referred_id = ? AND reward_status = 'pending'
-    `).bind(userId)
+    env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(t.reward, userId),
+    env.DB.prepare(`UPDATE balances SET reserved = reserved - ? WHERE telegram_id = ?`).bind(t.reward, String(reserve.advertiser_id)),
+    env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`)
+      .bind(userId, t.reward, "Task reward: " + t.title),
+    env.DB.prepare(`UPDATE referrals SET reward_status = 'qualified', qualified_at = CURRENT_TIMESTAMP WHERE referred_id = ? AND reward_status = 'pending'`).bind(userId)
   ];
+
+  if (t.kind === "join") {
+    let protectDays = 14;
+    if (campType === "premium7") protectDays = 7;
+    else if (campType === "premium30") protectDays = 30;
+
+    const protectUntil = Math.floor(Date.now() / 1000) + (protectDays * 24 * 3600);
+    steps.push(
+      env.DB.prepare(`
+        INSERT INTO membership_watch (claim_id, task_id, telegram_id, amount, protect_until, status)
+        VALUES (?, ?, ?, ?, ?, 'watching')
+      `).bind(claim.meta.last_row_id, t.id, userId, t.reward, protectUntil)
+    );
+  }
 
   if (finished) {
     steps.push(
@@ -401,5 +397,12 @@ export async function checkTask(env, chatId, user, taskId) {
 
   await env.DB.batch(steps);
 
-  return send(env, chatId, `✅ Verified. +${fmt(t.reward)} DRAGON added to your balance.`);
+  let daysNote = "";
+  if (t.kind === "join") {
+    if (campType === "premium7") daysNote = "\n\n⚠️ <i>Premium Boost: you must stay in this channel for 7 days. Leaving early reverses the reward.</i>";
+    else if (campType === "premium30") daysNote = "\n\n⚠️ <i>Premium Boost: you must stay in this channel for 30 days. Leaving early reverses the reward.</i>";
+    else daysNote = "\n\n⚠️ <i>You must stay in this channel for 14 days. Leaving early will reverse this reward.</i>";
+  }
+
+  return send(env, chatId, `✅ Verified. +${fmt(t.reward)} DRAGON added to your balance.${daysNote}`);
 }
