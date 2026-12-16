@@ -7,26 +7,13 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   :root {
-    --bg: #0f172a;
-    --card: #1e293b;
-    --card2: #273549;
-    --text: #f8fafc;
-    --muted: #94a3b8;
-    --primary: #3b82f6;
-    --danger: #ef4444;
-    --success: #10b981;
-    --warning: #f59e0b;
+    --bg: #0f172a; --card: #1e293b; --card2: #273549;
+    --text: #f8fafc; --muted: #94a3b8;
+    --primary: #3b82f6; --danger: #ef4444; --success: #10b981; --warning: #f59e0b;
     --border: #334155;
   }
   * { box-sizing: border-box; }
-  body {
-    font-family: system-ui, -apple-system, sans-serif;
-    background: var(--bg);
-    color: var(--text);
-    margin: 0;
-    padding: 16px;
-    padding-bottom: 80px;
-  }
+  body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 16px; padding-bottom: 80px; }
   h2 { font-size: 20px; margin: 0 0 16px 0; text-align: center; color: #60a5fa; }
   .tabs { display: flex; overflow-x: auto; gap: 8px; margin-bottom: 16px; padding-bottom: 4px; scrollbar-width: none; }
   .tabs::-webkit-scrollbar { display: none; }
@@ -39,17 +26,7 @@
   .stat { background: var(--card); padding: 16px; border-radius: 12px; text-align: center; border: 1px solid var(--border); }
   .stat h3 { margin: 0 0 8px 0; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
   .stat p { margin: 0; font-size: 24px; font-weight: 800; }
-  input, textarea, select {
-    width: 100%;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    color: white;
-    padding: 12px;
-    border-radius: 10px;
-    margin-bottom: 10px;
-    font-family: inherit;
-    font-size: 15px;
-  }
+  input, textarea, select { width: 100%; background: var(--bg); border: 1px solid var(--border); color: white; padding: 12px; border-radius: 10px; margin-bottom: 10px; font-family: inherit; font-size: 15px; }
   button { width: 100%; padding: 12px; border: none; border-radius: 10px; font-weight: 700; cursor: pointer; font-size: 14px; }
   button:disabled { opacity: .5; cursor: not-allowed; }
   .btn-blue { background: var(--primary); color: white; }
@@ -57,57 +34,29 @@
   .btn-red { background: var(--danger); color: white; }
   .btn-yellow { background: var(--warning); color: #111; }
   .btn-sm { padding: 8px 12px; font-size: 12px; width: auto; }
-  .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text); }
   .flex { display: flex; gap: 8px; flex-wrap: wrap; }
   .hidden { display: none !important; }
   .status-badge { font-size: 10px; padding: 3px 8px; border-radius: 6px; font-weight: 800; text-transform: uppercase; }
   .status-active { background: rgba(16,185,129,.2); color: #34d399; }
   .status-suspended { background: rgba(239,68,68,.2); color: #f87171; }
-
-  /* User List Card */
   .user-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
   .user-name { font-weight: 700; font-size: 15px; }
   .user-username { color: var(--muted); font-size: 12px; font-weight: 400; }
   .user-meta { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.6; }
   .user-balance { font-size: 13px; color: #34d399; font-weight: 700; margin-top: 4px; }
-
-  /* Modal */
-  .modal-backdrop {
-    position: fixed; inset: 0;
-    background: rgba(0,0,0,.75);
-    display: flex; align-items: flex-end; justify-content: center;
-    z-index: 1000;
-    padding: 0;
-  }
-  .modal {
-    background: var(--card);
-    width: 100%;
-    max-width: 480px;
-    max-height: 92vh;
-    overflow-y: auto;
-    border-radius: 20px 20px 0 0;
-    padding: 18px 16px 24px;
-    border-top: 2px solid var(--primary);
-    animation: slideUp .18s ease-out;
-  }
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.75); display: flex; align-items: flex-end; justify-content: center; z-index: 1000; }
+  .modal { background: var(--card); width: 100%; max-width: 480px; max-height: 92vh; overflow-y: auto; border-radius: 20px 20px 0 0; padding: 18px 16px 24px; border-top: 2px solid var(--primary); animation: slideUp .18s ease-out; }
   @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
   .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
   .modal-title { font-size: 17px; font-weight: 800; color: #60a5fa; }
   .close-btn { background: var(--card2); border: none; color: var(--text); width: 34px; height: 34px; border-radius: 50%; font-size: 18px; cursor: pointer; padding: 0; line-height: 1; }
-  .info-box {
-    background: var(--bg); border: 1px solid var(--border);
-    border-radius: 12px; padding: 12px; margin-bottom: 14px;
-    font-size: 13px; line-height: 1.9;
-  }
+  .info-box { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 14px; font-size: 13px; line-height: 1.9; }
   .info-row { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px dashed var(--border); padding: 3px 0; }
   .info-row:last-child { border-bottom: none; }
   .info-row span:first-child { color: var(--muted); }
   .info-row span:last-child { font-weight: 600; text-align: right; word-break: break-word; }
   .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
-  .action-btn {
-    padding: 12px 8px; border-radius: 10px; font-size: 13px; font-weight: 700;
-    border: 2px solid transparent; cursor: pointer; background: var(--card2); color: var(--text);
-  }
+  .action-btn { padding: 12px 8px; border-radius: 10px; font-size: 13px; font-weight: 700; border: 2px solid transparent; cursor: pointer; background: var(--card2); color: var(--text); }
   .action-btn.selected-credit { background: rgba(16,185,129,.25); border-color: var(--success); color: #34d399; }
   .action-btn.selected-debit { background: rgba(245,158,11,.25); border-color: var(--warning); color: #fbbf24; }
   .action-btn.selected-suspend { background: rgba(239,68,68,.25); border-color: var(--danger); color: #f87171; }
@@ -116,6 +65,10 @@
   .feedback { margin-top: 10px; padding: 10px; border-radius: 8px; font-size: 13px; text-align: center; }
   .feedback.ok { background: rgba(16,185,129,.15); color: #34d399; border: 1px solid rgba(16,185,129,.4); }
   .feedback.err { background: rgba(239,68,68,.15); color: #f87171; border: 1px solid rgba(239,68,68,.4); }
+  .toggle-row { display: flex; justify-content: space-between; align-items: center; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+  .toggle-switch { position: relative; width: 52px; height: 28px; background: var(--card2); border-radius: 14px; cursor: pointer; flex-shrink: 0; }
+  .toggle-switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; background: white; border-radius: 50%; }
+  .locked-tag { font-size: 10px; background: rgba(59,130,246,.2); color: #60a5fa; padding: 3px 8px; border-radius: 6px; font-weight: 800; text-transform: uppercase; }
 </style>
 </head>
 <body>
@@ -127,6 +80,7 @@
   <div class="tab" onclick="switchTab('submissions', this)">Proofs</div>
   <div class="tab" onclick="switchTab('reports', this)">Reports</div>
   <div class="tab" onclick="switchTab('users', this)">Users</div>
+  <div class="tab" onclick="switchTab('force', this)">Channels</div>
   <div class="tab" onclick="switchTab('broadcast', this)">Broadcast</div>
 </div>
 
@@ -150,9 +104,50 @@
 </div>
 
 <div id="tab-users" class="hidden">
+  <h3 style="font-size:16px;">Bulk Credit New Users</h3>
+  <div class="card">
+    <label class="field-label">Amount per user (DRAGON)</label>
+    <input type="number" id="bulk-amount" placeholder="e.g. 1000" min="1">
+    <div class="flex">
+      <button class="btn-green" style="flex:1;" onclick="bulkCredit('new')">🎁 Credit New Users</button>
+      <button class="btn-blue" style="flex:1;" onclick="bulkCredit('7days')">📅 Credit Last 7 Days</button>
+    </div>
+    <div id="bulk-feedback" class="feedback hidden"></div>
+    <p style="font-size:12px;color:#94a3b8;margin-top:8px;">
+      Credited users are marked as no longer new.
+    </p>
+  </div>
+
   <h3 style="font-size:16px;">Manage Users</h3>
   <input type="text" id="user-search" placeholder="Search name, @username or ID..." oninput="searchUsers()">
   <div id="users-list"><p style="text-align:center;color:#94a3b8;">Loading users...</p></div>
+</div>
+
+<div id="tab-force" class="hidden">
+  <h3 style="font-size:16px;">Force Channels</h3>
+
+  <div class="card">
+    <div class="user-card-top">
+      <div>
+        <div class="user-name">📢 @DRAGONMarketplace</div>
+        <div class="user-meta">Main force channel — required for everyone</div>
+      </div>
+      <span class="locked-tag">Locked</span>
+    </div>
+    <p style="font-size:12px;color:#94a3b8;margin:8px 0 0;">
+      This channel cannot be edited or removed.
+    </p>
+  </div>
+
+  <div class="card">
+    <label class="field-label">Add Extra Force Channel</label>
+    <input type="text" id="force-username" placeholder="@channelusername or t.me/channel">
+    <input type="text" id="force-title" placeholder="Display title (optional)">
+    <button class="btn-green" onclick="addForceChannel()">➕ Add Force Channel</button>
+    <div id="force-feedback" class="feedback hidden"></div>
+  </div>
+
+  <div id="force-list"></div>
 </div>
 
 <div id="tab-broadcast" class="hidden">
@@ -166,35 +161,27 @@
   <button class="btn-blue" onclick="sendBroadcast()">Send Broadcast</button>
 </div>
 
-<!-- USER MODAL -->
 <div id="user-modal" class="modal-backdrop hidden" onclick="closeModalOnBackdrop(event)">
   <div class="modal" onclick="event.stopPropagation()">
     <div class="modal-header">
       <div class="modal-title">👤 User Details</div>
       <button class="close-btn" onclick="closeUserModal()">✕</button>
     </div>
-
-    <div class="info-box" id="modal-info">
-      Loading...
-    </div>
-
+    <div class="info-box" id="modal-info">Loading...</div>
     <div class="action-grid">
       <button class="action-btn" id="act-credit" onclick="selectAction('credit')">➕ Credit</button>
       <button class="action-btn" id="act-debit" onclick="selectAction('debit')">➖ Debit</button>
       <button class="action-btn" id="act-suspend" onclick="selectAction('suspend')">🚫 Suspend</button>
       <button class="action-btn" id="act-reactivate" onclick="selectAction('reactivate')">✅ Reactivate</button>
     </div>
-
     <div id="amount-wrap" class="hidden">
       <label class="field-label">Amount (DRAGON)</label>
       <input type="number" id="modal-amount" placeholder="e.g. 500" min="1">
     </div>
-
     <div>
       <label class="field-label">Reason (required)</label>
       <input type="text" id="modal-reason" placeholder="Type reason...">
     </div>
-
     <button class="btn-blue" id="modal-submit" onclick="submitUserAction()" disabled>Select an action above</button>
     <div id="modal-feedback" class="feedback hidden"></div>
   </div>
@@ -205,9 +192,7 @@ const tg = window.Telegram.WebApp;
 tg.ready(); tg.expand();
 const initData = tg.initData;
 
-let currentUserId = null;
-let currentUserData = null;
-let selectedAction = null;
+let currentUserId = null, currentUserData = null, selectedAction = null;
 
 async function api(path, body) {
   const res = await fetch(path, {
@@ -223,14 +208,10 @@ async function api(path, body) {
 function fmtDate(str) {
   if (!str) return "Unknown";
   try {
-    // SQLite CURRENT_TIMESTAMP is UTC without 'Z'
     const normalized = str.includes("T") ? str : str.replace(" ", "T") + "Z";
     const d = new Date(normalized);
     if (isNaN(d.getTime())) return str;
-    return d.toLocaleString(undefined, {
-      year: "numeric", month: "short", day: "numeric",
-      hour: "2-digit", minute: "2-digit"
-    });
+    return d.toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   } catch { return str; }
 }
 
@@ -244,6 +225,7 @@ function switchTab(tab, el) {
   if (tab === 'submissions') loadSubmissions();
   if (tab === 'reports') loadReports();
   if (tab === 'users') searchUsers();
+  if (tab === 'force') loadForceChannels();
 }
 
 async function loadDash() {
@@ -316,10 +298,7 @@ async function dismissReport(id) {
 }
 
 let searchTimer = null;
-function searchUsers() {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(doSearchUsers, 250);
-}
+function searchUsers() { clearTimeout(searchTimer); searchTimer = setTimeout(doSearchUsers, 250); }
 
 async function doSearchUsers() {
   const q = document.getElementById('user-search').value.trim();
@@ -331,71 +310,51 @@ async function doSearchUsers() {
       list.innerHTML = '<p style="text-align:center;color:#94a3b8;">No users found.</p>';
       return;
     }
-
     list.innerHTML = d.results.map(u => `
       <div class="card clickable" onclick="openUserModal('${u.telegram_id}')">
         <div class="user-card-top">
           <div>
-            <div class="user-name">
-              ${u.first_name || 'Unknown'}
-              ${u.username ? '<span class="user-username">@' + u.username + '</span>' : ''}
-            </div>
-            <div class="user-meta">
-              🆔 ${u.telegram_id}<br>
-              📅 Joined: ${fmtDate(u.joined_at)}
-            </div>
+            <div class="user-name">${u.first_name || 'Unknown'} ${u.username ? '<span class="user-username">@' + u.username + '</span>' : ''}</div>
+            <div class="user-meta">🆔 ${u.telegram_id}<br>📅 Joined: ${fmtDate(u.joined_at)}</div>
             <div class="user-balance">💰 ${Number(u.available || 0).toLocaleString()} DRAGON</div>
           </div>
-          <div class="status-badge ${u.status === 'active' ? 'status-active' : 'status-suspended'}">
-            ${u.status}
-          </div>
+          <div class="status-badge ${u.status === 'active' ? 'status-active' : 'status-suspended'}">${u.status}</div>
         </div>
       </div>
     `).join('');
   } catch(e) { list.innerHTML = 'Error: ' + e.message; }
 }
 
-// ---------- MODAL LOGIC ----------
 async function openUserModal(id) {
-  currentUserId = id;
-  selectedAction = null;
+  currentUserId = id; selectedAction = null;
   document.getElementById('user-modal').classList.remove('hidden');
   document.getElementById('modal-info').innerHTML = 'Loading...';
   document.getElementById('modal-feedback').classList.add('hidden');
   resetActionButtons();
-
   try {
     const d = await api('/admin-api/user?id=' + id);
     currentUserData = d;
-
     document.getElementById('modal-info').innerHTML = `
       <div class="info-row"><span>Name</span><span>${d.user.first_name || 'Unknown'}</span></div>
       <div class="info-row"><span>Username</span><span>${d.user.username ? '@' + d.user.username : '—'}</span></div>
       <div class="info-row"><span>Telegram ID</span><span>${d.user.telegram_id}</span></div>
       <div class="info-row"><span>Status</span><span>${d.user.status.toUpperCase()}</span></div>
       <div class="info-row"><span>Main Balance</span><span>${Number(d.balance.available || 0).toLocaleString()} DRAGON</span></div>
+      <div class="info-row"><span>New User</span><span>${d.user.new_user_credited ? 'No (credited)' : 'Yes'}</span></div>
       <div class="info-row"><span>Joined</span><span>${fmtDate(d.user.joined_at)}</span></div>
     `;
-  } catch(e) {
-    document.getElementById('modal-info').innerHTML = 'Error: ' + e.message;
-  }
+  } catch(e) { document.getElementById('modal-info').innerHTML = 'Error: ' + e.message; }
 }
 
 function closeUserModal() {
   document.getElementById('user-modal').classList.add('hidden');
-  currentUserId = null;
-  currentUserData = null;
+  currentUserId = null; currentUserData = null;
 }
 
-function closeModalOnBackdrop(ev) {
-  if (ev.target.id === 'user-modal') closeUserModal();
-}
+function closeModalOnBackdrop(ev) { if (ev.target.id === 'user-modal') closeUserModal(); }
 
 function resetActionButtons() {
-  ['credit','debit','suspend','reactivate'].forEach(a => {
-    const btn = document.getElementById('act-' + a);
-    btn.className = 'action-btn';
-  });
+  ['credit','debit','suspend','reactivate'].forEach(a => { document.getElementById('act-' + a).className = 'action-btn'; });
   document.getElementById('amount-wrap').classList.add('hidden');
   const submit = document.getElementById('modal-submit');
   submit.disabled = true;
@@ -406,13 +365,10 @@ function resetActionButtons() {
 function selectAction(action) {
   selectedAction = action;
   ['credit','debit','suspend','reactivate'].forEach(a => {
-    const btn = document.getElementById('act-' + a);
-    btn.className = 'action-btn' + (a === action ? ' selected-' + a : '');
+    document.getElementById('act-' + a).className = 'action-btn' + (a === action ? ' selected-' + a : '');
   });
-
   const amountWrap = document.getElementById('amount-wrap');
   const submit = document.getElementById('modal-submit');
-
   if (action === 'credit' || action === 'debit') {
     amountWrap.classList.remove('hidden');
     submit.className = action === 'credit' ? 'btn-green' : 'btn-yellow';
@@ -428,16 +384,11 @@ function selectAction(action) {
 
 async function submitUserAction() {
   if (!selectedAction || !currentUserId) return;
-
   const reason = document.getElementById('modal-reason').value.trim();
-  if (reason.length < 3) {
-    return showModalFeedback('Please enter a reason (at least 3 characters).', false);
-  }
-
+  if (reason.length < 3) return showModalFeedback('Please enter a reason (at least 3 characters).', false);
   const submit = document.getElementById('modal-submit');
   submit.disabled = true;
   submit.textContent = '⏳ Processing...';
-
   try {
     if (selectedAction === 'credit' || selectedAction === 'debit') {
       const amount = Number(document.getElementById('modal-amount').value);
@@ -446,23 +397,12 @@ async function submitUserAction() {
         submit.textContent = selectedAction === 'credit' ? '✅ Credit Balance' : '➖ Debit Balance';
         return showModalFeedback('Enter a valid whole number amount.', false);
       }
-      await api('/admin-api/adjust', {
-        id: currentUserId,
-        amount,
-        direction: selectedAction,
-        reason
-      });
+      await api('/admin-api/adjust', { id: currentUserId, amount, direction: selectedAction, reason });
       showModalFeedback(`✅ ${selectedAction === 'credit' ? 'Credited' : 'Debited'} ${amount.toLocaleString()} DRAGON successfully!`, true);
     } else {
-      await api('/admin-api/status', {
-        id: currentUserId,
-        action: selectedAction,
-        reason
-      });
+      await api('/admin-api/status', { id: currentUserId, action: selectedAction, reason });
       showModalFeedback(`✅ User ${selectedAction === 'suspend' ? 'suspended' : 'reactivated'} successfully!`, true);
     }
-
-    // Refresh modal data and list
     const d = await api('/admin-api/user?id=' + currentUserId);
     currentUserData = d;
     document.getElementById('modal-info').innerHTML = `
@@ -471,14 +411,13 @@ async function submitUserAction() {
       <div class="info-row"><span>Telegram ID</span><span>${d.user.telegram_id}</span></div>
       <div class="info-row"><span>Status</span><span>${d.user.status.toUpperCase()}</span></div>
       <div class="info-row"><span>Main Balance</span><span>${Number(d.balance.available || 0).toLocaleString()} DRAGON</span></div>
+      <div class="info-row"><span>New User</span><span>${d.user.new_user_credited ? 'No (credited)' : 'Yes'}</span></div>
       <div class="info-row"><span>Joined</span><span>${fmtDate(d.user.joined_at)}</span></div>
     `;
-
     document.getElementById('modal-amount').value = '';
     document.getElementById('modal-reason').value = '';
     resetActionButtons();
     doSearchUsers();
-
   } catch(e) {
     showModalFeedback('❌ ' + e.message, false);
     resetActionButtons();
@@ -492,14 +431,103 @@ function showModalFeedback(msg, ok) {
   fb.classList.remove('hidden');
 }
 
+// ---------- BULK CREDIT ----------
+async function bulkCredit(scope) {
+  const amount = Number(document.getElementById('bulk-amount').value);
+  const fb = document.getElementById('bulk-feedback');
+  if (!amount || amount <= 0 || !Number.isInteger(amount)) {
+    fb.textContent = 'Enter a valid whole number amount.';
+    fb.className = 'feedback err';
+    fb.classList.remove('hidden');
+    return;
+  }
+  const label = scope === '7days' ? 'last 7 days uncredited users' : 'all new uncredited users';
+  if (!confirm(`Credit ${amount.toLocaleString()} DRAGON to ${label}?`)) return;
+
+  try {
+    const res = await api('/admin-api/bulk-credit', { amount, scope });
+    fb.textContent = `✅ Credited ${res.credited} users with ${amount.toLocaleString()} DRAGON each (Total: ${res.total.toLocaleString()} DRAGON).`;
+    fb.className = 'feedback ok';
+    fb.classList.remove('hidden');
+    doSearchUsers();
+  } catch(e) {
+    fb.textContent = '❌ ' + e.message;
+    fb.className = 'feedback err';
+    fb.classList.remove('hidden');
+  }
+}
+
+// ---------- FORCE CHANNELS ----------
+async function loadForceChannels() {
+  const list = document.getElementById('force-list');
+  list.innerHTML = '<p style="text-align:center;color:#94a3b8;">Loading...</p>';
+  try {
+    const d = await api('/admin-api/force-channels');
+    if (!d.extras || !d.extras.length) {
+      list.innerHTML = '<p style="text-align:center;color:#94a3b8;">No extra force channels yet.</p>';
+      return;
+    }
+    list.innerHTML = d.extras.map(ch => `
+      <div class="card">
+        <div class="user-card-top">
+          <div>
+            <div class="user-name">📢 ${ch.username}</div>
+            <div class="user-meta">${ch.title || 'Force Channel'}</div>
+          </div>
+          <button class="btn-red btn-sm" onclick="removeForceChannel(${ch.id}, '${ch.username}')">Remove</button>
+        </div>
+      </div>
+    `).join('');
+  } catch(e) { list.innerHTML = 'Error: ' + e.message; }
+}
+
+async function addForceChannel() {
+  const username = document.getElementById('force-username').value.trim();
+  const title = document.getElementById('force-title').value.trim();
+  const fb = document.getElementById('force-feedback');
+  if (!username) {
+    fb.textContent = 'Enter a channel username or link.';
+    fb.className = 'feedback err';
+    fb.classList.remove('hidden');
+    return;
+  }
+  try {
+    await api('/admin-api/force-channels/add', { username, title });
+    fb.textContent = '✅ Force channel added.';
+    fb.className = 'feedback ok';
+    fb.classList.remove('hidden');
+    document.getElementById('force-username').value = '';
+    document.getElementById('force-title').value = '';
+    loadForceChannels();
+  } catch(e) {
+    fb.textContent = '❌ ' + e.message;
+    fb.className = 'feedback err';
+    fb.classList.remove('hidden');
+  }
+}
+
+async function removeForceChannel(id, username) {
+  if (!confirm(`Remove ${username} from force channels?`)) return;
+  const fb = document.getElementById('force-feedback');
+  try {
+    await api('/admin-api/force-channels/remove', { id });
+    fb.textContent = `✅ Removed ${username}.`;
+    fb.className = 'feedback ok';
+    fb.classList.remove('hidden');
+    loadForceChannels();
+  } catch(e) {
+    fb.textContent = '❌ ' + e.message;
+    fb.className = 'feedback err';
+    fb.classList.remove('hidden');
+  }
+}
+
 async function sendBroadcast() {
   const target = document.getElementById('bc-target').value;
   const photo_url = document.getElementById('bc-photo').value.trim();
   const text = document.getElementById('bc-text').value.trim();
-
   if (!text && !photo_url) return alert("Enter text or an image URL.");
   if (!confirm(`Send this broadcast to ${target === 'users' ? 'ALL USERS' : 'ALL CHANNELS/GROUPS'}?`)) return;
-
   try {
     const res = await api('/admin-api/broadcast', { target, text, photo_url });
     alert(`Broadcast sent to ${res.sent} targets!`);
