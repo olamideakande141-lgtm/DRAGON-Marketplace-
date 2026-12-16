@@ -113,7 +113,7 @@ function promoKeyboard() {
   return {
     inline_keyboard: [
       [{ text: "➕ Create New Task", callback_data: "promo_new" }],
-      [{ text: "📋 My Tasks", callback_data: "promo_mine" }, { text: "💲 Pricing", callback_data: "promo_pricing" }],
+      [{ text: "📋 My Tasks", callback_data: "promo_mytasks" }, { text: "💲 Pricing", callback_data: "promo_pricing" }],
       [{ text: "⬅️ Back to Main Menu", callback_data: "menu" }]
     ]
   };
@@ -296,7 +296,6 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
     if (!reserve || reserve.spent + task.reward > reserve.reserved) return sendMessage(env, chatId, "This campaign has no funds left.");
     if (String(reserve.advertiser_id) === uid) return sendMessage(env, chatId, "You cannot complete your own campaign.");
 
-    // Forward the actual post from channel/group into the user's chat
     let forwarded = false;
     if (task.message_id) {
       const fromChat = chatIdFromUsername(task.chat_username);
@@ -329,7 +328,6 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
       buttons
     );
 
-    // Wait 10 silent seconds then auto-credit and notify
     ctx.waitUntil((async () => {
       await new Promise(r => setTimeout(r, VIEW_WAIT_SEC * 1000));
       try { await creditViewTask(env, chatId, user, taskId); } catch (e) { console.log("VIEW AUTO-CREDIT ERROR", String(e)); }
@@ -341,7 +339,7 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
   return sendMessage(env, chatId, "Unknown view action.", { inline_keyboard: [[{ text: "👁 Views", callback_data: "earn_views" }], [{ text: "⬅️ Back", callback_data: "earn_back" }]] });
 }
 
-// ---------- PROMOTE (PR GRAM style) ----------
+// ---------- PROMOTE ----------
 function validateDestination(type, raw) {
   let text = String(raw || "").trim();
   text = text.split('?')[0];
@@ -412,7 +410,43 @@ async function deleteDraft(env, id) {
   await env.DB.prepare(`DELETE FROM promo_drafts WHERE telegram_id = ?`).bind(String(id)).run();
 }
 
-async function showPromoteMenu(env, chatId, user) {
+// PIC 2: What do you want to promote?
+async function showPromoteMainMenu(env, chatId, user) {
+  const id = String(user.id);
+  const balance = await getBalance(env, id);
+
+  const keyboard = {
+    inline_keyboard: [
+      [
+        { text: "📢 Channel", callback_data: "promo_type_channel" },
+        { text: "👥 Group", callback_data: "promo_type_group" }
+      ],
+      [
+        { text: "👁 Post", callback_data: "promo_type_views" },
+        { text: "🤖 Bot", callback_data: "promo_type_bot" }
+      ],
+      [
+        { text: "🧩 Mini App", callback_data: "promo_type_miniapp" },
+        { text: "❤️ Reactions", callback_data: "promo_type_reactions" }
+      ],
+      [{ text: "⚙️ Auto-task settings", callback_data: "promo_autotask" }],
+      [
+        { text: "📋 My Tasks", callback_data: "promo_mytasks" },
+        { text: "⬅️ Back", callback_data: "menu" }
+      ]
+    ]
+  };
+
+  return sendMessage(env, chatId,
+    `📢 <b>Promote</b>\n\n` +
+    `What do you want to promote?\n\n` +
+    `💰 Balance: <b>${fmt(balance?.available)} DRAGON</b>`,
+    keyboard
+  );
+}
+
+// PIC 1: Manage your tasks
+async function showMyTasksMenu(env, chatId, user) {
   const id = String(user.id);
   const balance = await getBalance(env, id);
 
@@ -431,28 +465,42 @@ async function showPromoteMenu(env, chatId, user) {
     FROM campaigns c WHERE c.advertiser_id = ? AND c.campaign_type IN ('channel','group','reactions') AND c.status = 'active'
   `).bind(id).first();
 
-  const keyboard = {
-    inline_keyboard: [
-      [{ text: `▶️ 👁 ${fmt(viewsStats?.cnt)} - ${fmt(viewsStats?.budget)} 💰`, callback_data: "promo_list_views" }],
-      [{ text: `🏁 ⚡ ${fmt(botStats?.cnt)} - ${fmt(botStats?.budget)} 💰`, callback_data: "promo_list_bots" }],
-      [{ text: `🏁 📢 ${fmt(joinStats?.cnt)} - ${fmt(joinStats?.budget)} 💰`, callback_data: "promo_list_joins" }],
-      [
-        { text: "In progress", callback_data: "promo_status_active" },
-        { text: "Finished", callback_data: "promo_status_completed" },
-        { text: "Paused", callback_data: "promo_status_paused" }
-      ],
-      [{ text: "Check of completed tasks (reactions)", callback_data: "promo_check_reactions" }],
-      [{ text: "Check of completed tasks (bots)", callback_data: "promo_check_bots" }],
-      [{ text: "➕ Create New Task", callback_data: "promo_new" }],
-      [{ text: "💲 Pricing", callback_data: "promo_pricing" }, { text: "⬅️ Back", callback_data: "menu" }]
-    ]
-  };
+  const rows = [];
+
+  // Only show summary row if active count > 0 (fixes deleted showing 0 - 0)
+  if (Number(viewsStats?.cnt) > 0) {
+    rows.push([{ text: `▶️ 👁 ${fmt(viewsStats.cnt)} - ${fmt(viewsStats.budget)} 💰`, callback_data: "promo_list_views" }]);
+  }
+  if (Number(botStats?.cnt) > 0) {
+    rows.push([{ text: `🏁 ⚡ ${fmt(botStats.cnt)} - ${fmt(botStats.budget)} 💰`, callback_data: "promo_list_bots" }]);
+  }
+  if (Number(joinStats?.cnt) > 0) {
+    rows.push([{ text: `🏁 📢 ${fmt(joinStats.cnt)} - ${fmt(joinStats.budget)} 💰`, callback_data: "promo_list_joins" }]);
+  }
+
+  rows.push([
+    { text: "In progress", callback_data: "promo_status_active" },
+    { text: "Finished", callback_data: "promo_status_completed" },
+    { text: "Paused", callback_data: "promo_status_paused" }
+  ]);
+  rows.push([{ text: "Check of completed tasks (reactions)", callback_data: "promo_check_reactions" }]);
+  rows.push([{ text: "Check of completed tasks (bots)", callback_data: "promo_check_bots" }]);
+  rows.push([{ text: "➕ Create New Task", callback_data: "promo_new" }]);
+  rows.push([
+    { text: "💲 Pricing", callback_data: "promo_pricing" },
+    { text: "⬅️ Back", callback_data: "promote" }
+  ]);
+
+  const noActiveNote = rows.length <= 7 && Number(viewsStats?.cnt) === 0 && Number(botStats?.cnt) === 0 && Number(joinStats?.cnt) === 0
+    ? "No active tasks.\n\n"
+    : "";
 
   return sendMessage(env, chatId,
     `📋 <b>Manage your tasks</b>\n\n` +
+    noActiveNote +
     `Available balance: <b>${fmt(balance?.available)} DRAGON</b>\n` +
     `Reserved for campaigns: ${fmt(balance?.reserved)} DRAGON`,
-    keyboard
+    { inline_keyboard: rows }
   );
 }
 
@@ -462,7 +510,7 @@ async function showTaskList(env, chatId, user, filterStatus = 'active', typeFilt
     SELECT c.id, c.campaign_type, c.destination, c.quantity, c.unit_price, c.total_cost, c.status,
            COALESCE(r.reserved, 0) AS reserved, COALESCE(r.spent, 0) AS spent
     FROM campaigns c LEFT JOIN campaign_reserves r ON r.campaign_id = c.id
-    WHERE c.advertiser_id = ?
+    WHERE c.advertiser_id = ? AND c.status != 'cancelled'
   `;
   const binds = [id];
 
@@ -490,7 +538,7 @@ async function showTaskList(env, chatId, user, filterStatus = 'active', typeFilt
     return sendMessage(env, chatId, `📋 <b>${title}</b>\n\nNo tasks found.`, {
       inline_keyboard: [
         [{ text: "➕ Create New Task", callback_data: "promo_new" }],
-        [{ text: "⬅️ Back", callback_data: "promo_mine" }]
+        [{ text: "⬅️ Back", callback_data: "promo_mytasks" }]
       ]
     });
   }
@@ -507,7 +555,7 @@ async function showTaskList(env, chatId, user, filterStatus = 'active', typeFilt
   });
 
   buttons.push([{ text: "➕ Create New Task", callback_data: "promo_new" }]);
-  buttons.push([{ text: "⬅️ Back", callback_data: "promo_mine" }]);
+  buttons.push([{ text: "⬅️ Back", callback_data: "promo_mytasks" }]);
 
   return sendMessage(env, chatId, `📋 <b>${title}</b>`, { inline_keyboard: buttons });
 }
@@ -517,11 +565,11 @@ async function showTaskDetail(env, chatId, user, campaignId) {
   const c = await env.DB.prepare(`
     SELECT c.*, COALESCE(r.reserved, 0) AS reserved, COALESCE(r.spent, 0) AS spent
     FROM campaigns c LEFT JOIN campaign_reserves r ON r.campaign_id = c.id
-    WHERE c.id = ? AND c.advertiser_id = ?
+    WHERE c.id = ? AND c.advertiser_id = ? AND c.status != 'cancelled'
   `).bind(Number(campaignId), id).first();
 
   if (!c) {
-    return sendMessage(env, chatId, "❌ Task not found.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promo_mine" }]] });
+    return sendMessage(env, chatId, "❌ Task not found or already deleted.", { inline_keyboard: [[{ text: "📋 My Tasks", callback_data: "promo_mytasks" }]] });
   }
 
   const done = c.unit_price ? Math.floor(Number(c.spent) / Number(c.unit_price)) : 0;
@@ -565,7 +613,7 @@ async function showTaskDetail(env, chatId, user, campaignId) {
   }
 
   buttons.push([{ text: "👥 Audience: All users", callback_data: `promo_task_${c.id}` }]);
-  buttons.push([{ text: "⬅️ Back", callback_data: "promo_mine" }]);
+  buttons.push([{ text: "⬅️ Back", callback_data: "promo_mytasks" }]);
 
   return sendMessage(env, chatId, text, { inline_keyboard: buttons });
 }
@@ -601,11 +649,11 @@ async function showPromoCheck(env, chatId, user, kind) {
       SELECT c.id, c.quantity, c.total_cost, c.status,
              COALESCE(r.spent,0) AS spent, c.unit_price
       FROM campaigns c LEFT JOIN campaign_reserves r ON r.campaign_id = c.id
-      WHERE c.advertiser_id = ? AND c.campaign_type = 'reactions'
+      WHERE c.advertiser_id = ? AND c.campaign_type = 'reactions' AND c.status != 'cancelled'
       ORDER BY c.id DESC LIMIT 15
     `).bind(id).all();
     const list = rows.results || [];
-    if (!list.length) return sendMessage(env, chatId, "No reaction tasks found.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promo_mine" }]] });
+    if (!list.length) return sendMessage(env, chatId, "No reaction tasks found.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promo_mytasks" }]] });
     const lines = list.map(c => {
       const done = c.unit_price ? Math.floor(Number(c.spent)/Number(c.unit_price)) : 0;
       return `• #${c.id} — ${fmt(done)}/${fmt(c.quantity)} reactions (${c.status})`;
@@ -613,7 +661,7 @@ async function showPromoCheck(env, chatId, user, kind) {
     return sendMessage(env, chatId, `❤️ <b>Completed Reaction Tasks</b>\n\n${lines.join("\n")}`, {
       inline_keyboard: [
         ...list.map(c => [{ text: `#${c.id} · ${c.status}`, callback_data: `promo_task_${c.id}` }]),
-        [{ text: "⬅️ Back", callback_data: "promo_mine" }]
+        [{ text: "⬅️ Back", callback_data: "promo_mytasks" }]
       ]
     });
   }
@@ -623,11 +671,11 @@ async function showPromoCheck(env, chatId, user, kind) {
       SELECT c.id, c.quantity, c.total_cost, c.status,
              COALESCE(r.spent,0) AS spent, c.unit_price
       FROM campaigns c LEFT JOIN campaign_reserves r ON r.campaign_id = c.id
-      WHERE c.advertiser_id = ? AND c.campaign_type IN ('bot','miniapp')
+      WHERE c.advertiser_id = ? AND c.campaign_type IN ('bot','miniapp') AND c.status != 'cancelled'
       ORDER BY c.id DESC LIMIT 15
     `).bind(id).all();
     const list = rows.results || [];
-    if (!list.length) return sendMessage(env, chatId, "No bot/miniapp tasks found.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promo_mine" }]] });
+    if (!list.length) return sendMessage(env, chatId, "No bot/miniapp tasks found.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promo_mytasks" }]] });
     const lines = list.map(c => {
       const done = c.unit_price ? Math.floor(Number(c.spent)/Number(c.unit_price)) : 0;
       return `• #${c.id} — ${fmt(done)}/${fmt(c.quantity)} completed (${c.status})`;
@@ -635,7 +683,7 @@ async function showPromoCheck(env, chatId, user, kind) {
     return sendMessage(env, chatId, `🤖 <b>Bot / Mini App Tasks</b>\n\n${lines.join("\n")}\n\nProofs are reviewed within 12 hours by admin, or auto-approved.`, {
       inline_keyboard: [
         ...list.map(c => [{ text: `#${c.id} · ${c.status}`, callback_data: `promo_task_${c.id}` }]),
-        [{ text: "⬅️ Back", callback_data: "promo_mine" }]
+        [{ text: "⬅️ Back", callback_data: "promo_mytasks" }]
       ]
     });
   }
@@ -716,7 +764,7 @@ async function createCampaign(env, chatId, user) {
   const id = String(user.id);
   const d = await getDraft(env, id);
 
-  if (!d || d.step !== "summary") return showPromoteMenu(env, chatId, user);
+  if (!d || d.step !== "summary") return showMyTasksMenu(env, chatId, user);
 
   const claimed = await env.DB.prepare(`DELETE FROM promo_drafts WHERE telegram_id = ? AND step = 'summary'`).bind(id).run();
   if (!claimed.meta || claimed.meta.changes !== 1) return sendMessage(env, chatId, "This campaign was already submitted.", promoKeyboard());
@@ -810,25 +858,32 @@ async function createCampaign(env, chatId, user) {
 async function cancelCampaign(env, chatId, user, campaignId) {
   const id = String(user.id);
   const campaign = await env.DB.prepare(`SELECT id, status FROM campaigns WHERE id = ? AND advertiser_id = ?`).bind(Number(campaignId), id).first();
-  if (!campaign) return sendMessage(env, chatId, "❌ Campaign not found.", promoKeyboard());
-  if (campaign.status !== "active" && campaign.status !== "paused") return sendMessage(env, chatId, "This campaign cannot be deleted.", promoKeyboard());
+  if (!campaign) return sendMessage(env, chatId, "❌ Campaign not found.", { inline_keyboard: [[{ text: "📋 My Tasks", callback_data: "promo_mytasks" }]] });
+  if (campaign.status !== "active" && campaign.status !== "paused") return sendMessage(env, chatId, "This campaign is already deleted.", { inline_keyboard: [[{ text: "📋 My Tasks", callback_data: "promo_mytasks" }]] });
 
   const reserve = await env.DB.prepare(`SELECT reserved, spent FROM campaign_reserves WHERE campaign_id = ? AND status = 'active'`).bind(campaign.id).first();
-  if (!reserve) return sendMessage(env, chatId, "❌ No active reserve.", promoKeyboard());
-
-  const refund = reserve.reserved - reserve.spent;
-  const lock = await env.DB.prepare(`UPDATE campaign_reserves SET status = 'cancelled' WHERE campaign_id = ? AND status = 'active' AND spent = ?`).bind(campaign.id, reserve.spent).run();
-  if (!lock.meta || lock.meta.changes !== 1) return sendMessage(env, chatId, "The campaign changed. Try again.", promoKeyboard());
+  let refund = 0;
+  if (reserve) {
+    refund = reserve.reserved - reserve.spent;
+    const lock = await env.DB.prepare(`UPDATE campaign_reserves SET status = 'cancelled' WHERE campaign_id = ? AND status = 'active' AND spent = ?`).bind(campaign.id, reserve.spent).run();
+    if (!lock.meta || lock.meta.changes !== 1) return sendMessage(env, chatId, "The campaign changed. Try again.", { inline_keyboard: [[{ text: "📋 My Tasks", callback_data: "promo_mytasks" }]] });
+  }
 
   const steps = [
-    env.DB.prepare(`UPDATE balances SET reserved = reserved - ?, available = available + ? WHERE telegram_id = ?`).bind(refund, refund, id),
     env.DB.prepare(`UPDATE campaigns SET status = 'cancelled' WHERE id = ?`).bind(campaign.id),
-    env.DB.prepare(`UPDATE tasks SET status = 'paused' WHERE campaign_id = ?`).bind(campaign.id)
+    env.DB.prepare(`UPDATE tasks SET status = 'cancelled' WHERE campaign_id = ?`).bind(campaign.id)
   ];
-  if (refund > 0) steps.push(env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(id, refund, "Campaign refund #" + campaign.id));
+  if (refund > 0) {
+    steps.push(
+      env.DB.prepare(`UPDATE balances SET reserved = reserved - ?, available = available + ? WHERE telegram_id = ?`).bind(refund, refund, id),
+      env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(id, refund, "Campaign refund #" + campaign.id)
+    );
+  }
 
   await env.DB.batch(steps);
-  return sendMessage(env, chatId, `✅ <b>Campaign #${campaign.id} deleted</b>\n\nReturned: ${fmt(refund)} DRAGON`, promoKeyboard());
+  return sendMessage(env, chatId, `✅ <b>Campaign #${campaign.id} deleted</b>\n\nReturned: ${fmt(refund)} DRAGON`, {
+    inline_keyboard: [[{ text: "📋 My Tasks", callback_data: "promo_mytasks" }], [{ text: "⬅️ Back to Promote", callback_data: "promote" }]]
+  });
 }
 
 function pricingText() {
@@ -843,9 +898,10 @@ function pricingText() {
 
 async function handlePromoCallback(env, chatId, user, data) {
   if (data.startsWith("promo_camp_cancel_")) return cancelCampaign(env, chatId, user, data.replace("promo_camp_cancel_", ""));
-  if (data === "promo_menu" || data === "promo_mine") return showPromoteMenu(env, chatId, user);
+  if (data === "promo_menu" || data === "promo_mytasks") return showMyTasksMenu(env, chatId, user);
   if (data === "promo_new") return startCampaign(env, chatId, user);
-  if (data === "promo_pricing") return sendMessage(env, chatId, pricingText(), promoKeyboard());
+  if (data === "promo_pricing") return sendMessage(env, chatId, pricingText(), { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promo_mytasks" }]] });
+  if (data === "promo_autotask") return sendMessage(env, chatId, "⚙️ <b>Auto-task settings</b>\n\nComing soon.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promote" }]] });
 
   if (data === "promo_status_active") return showTaskList(env, chatId, user, 'active');
   if (data === "promo_status_completed") return showTaskList(env, chatId, user, 'completed');
@@ -873,7 +929,7 @@ async function handlePromoCallback(env, chatId, user, data) {
 
   if (data === "promo_cancel") {
     await deleteDraft(env, user.id);
-    return showPromoteMenu(env, chatId, user);
+    return showPromoteMainMenu(env, chatId, user);
   }
 
   const draft = await getDraft(env, user.id);
@@ -886,20 +942,20 @@ async function handlePromoCallback(env, chatId, user, data) {
   }
 
   if (data === "promo_qty_custom") {
-    if (!draft) return showPromoteMenu(env, chatId, user);
+    if (!draft) return showPromoteMainMenu(env, chatId, user);
     await saveDraft(env, user.id, { ...draft, step: "quantity_custom" });
     return sendMessage(env, chatId, `Type the number of people (minimum ${SUBSCRIBER_MIN_QTY}).`, cancelKeyboard());
   }
 
   if (data.startsWith("promo_qty_")) {
     const n = Number(data.replace("promo_qty_", ""));
-    if (!draft || draft.step !== "quantity" || !Number.isInteger(n)) return showPromoteMenu(env, chatId, user);
+    if (!draft || draft.step !== "quantity" || !Number.isInteger(n)) return showMyTasksMenu(env, chatId, user);
     const next = { ...draft, step: "summary", quantity: n };
     await saveDraft(env, user.id, next);
     return showSummary(env, chatId, user, next);
   }
 
-  return showPromoteMenu(env, chatId, user);
+  return showMyTasksMenu(env, chatId, user);
 }
 
 async function handleDraftText(env, chatId, user, draft, text) {
@@ -910,7 +966,7 @@ async function handleDraftText(env, chatId, user, draft, text) {
     }
     const cid = Number(draft.destination);
     const c = await env.DB.prepare(`SELECT id, unit_price, status FROM campaigns WHERE id = ? AND advertiser_id = ?`).bind(cid, String(user.id)).first();
-    if (!c) { await deleteDraft(env, user.id); return showPromoteMenu(env, chatId, user); }
+    if (!c) { await deleteDraft(env, user.id); return showMyTasksMenu(env, chatId, user); }
 
     const extra = n * Number(c.unit_price);
     const move = await env.DB.prepare(`UPDATE balances SET available = available - ?, reserved = reserved + ? WHERE telegram_id = ? AND available >= ?`).bind(extra, extra, String(user.id), extra).run();
@@ -976,7 +1032,7 @@ async function handleDraftText(env, chatId, user, draft, text) {
 // ---------- MAIN ACTIONS ----------
 async function handleAction(env, chatId, user, action) {
   if (action === "menu") return showHome(env, chatId, user.id);
-  if (action === "promote") return showPromoteMenu(env, chatId, user);
+  if (action === "promote") return showPromoteMainMenu(env, chatId, user);
 
   if (action === "balance") {
     const balance = await getBalance(env, user.id);
@@ -1050,7 +1106,6 @@ async function handleCallback(env, callback, ctx) {
 
   await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
 
-  // Delete the previous message to prevent chat clutter
   if (messageId) await deleteMessage(env, chatId, messageId);
 
   if (String(user.id) === OWNER_ID && (data.startsWith("adm_") || data.startsWith("bc_"))) {
