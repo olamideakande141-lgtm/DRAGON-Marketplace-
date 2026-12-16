@@ -9,7 +9,7 @@ import {
   promptReport, receiveReportReason 
 } from "./verify.js";
 
-const CHANNEL = "@DRAGONMarketplace";
+const CHANNEL = "@DRAGONMarketplace"; // fallback only
 const SUPPORT = "https://t.me/dragon_supports_bot";
 const OWNER_ID = "8323896060";
 
@@ -125,10 +125,22 @@ function cancelKeyboard() {
   return { inline_keyboard: [[{ text: "✖️ Cancel", callback_data: "promo_cancel" }]] };
 }
 
-// ---------- FORCE CHANNELS (Main + Extra) ----------
+// ---------- FORCE CHANNELS (dynamic main + extras) ----------
+async function getMainForceChannel(env) {
+  try {
+    const row = await env.DB.prepare(`SELECT username, title FROM force_channels WHERE is_main = 1 LIMIT 1`).first();
+    return {
+      username: row?.username || CHANNEL,
+      title: row?.title || "Official Channel"
+    };
+  } catch {
+    return { username: CHANNEL, title: "Official Channel" };
+  }
+}
+
 async function getExtraForceChannels(env) {
   try {
-    const rows = await env.DB.prepare(`SELECT id, username, title FROM force_channels ORDER BY id ASC`).all();
+    const rows = await env.DB.prepare(`SELECT id, username, title FROM force_channels WHERE is_main = 0 ORDER BY id ASC`).all();
     return rows.results || [];
   } catch {
     return [];
@@ -143,7 +155,8 @@ async function isMemberSingle(env, chatUsername, userId) {
 }
 
 async function isAllMembers(env, userId) {
-  if (!(await isMemberSingle(env, CHANNEL, userId))) return false;
+  const main = await getMainForceChannel(env);
+  if (!(await isMemberSingle(env, main.username, userId))) return false;
   const extras = await getExtraForceChannels(env);
   for (const ch of extras) {
     if (!(await isMemberSingle(env, ch.username, userId))) return false;
@@ -195,10 +208,11 @@ function earnBlockText(until) {
 
 async function showJoinMessage(env, chatId, firstName = "") {
   const name = firstName ? `, <b>${esc(firstName)}</b>` : "";
+  const main = await getMainForceChannel(env);
   const extras = await getExtraForceChannels(env);
 
   const buttons = [];
-  buttons.push([{ text: "📢 Join Official Channel", url: "https://t.me/DRAGONMarketplace" }]);
+  buttons.push([{ text: `📢 Join ${main.title}`, url: "https://t.me/" + main.username.replace(/^@/, "") }]);
 
   for (const ch of extras) {
     const label = ch.title ? `📢 Join ${ch.title}` : `📢 Join ${ch.username}`;
