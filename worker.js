@@ -173,18 +173,56 @@ function earnBlockText(until) {
   return `🚫 Earning is paused for you until ${date}.`;
 }
 
-async function showJoinMessage(env, chatId) {
-  return sendMessage(env, chatId, "🐉 <b>Welcome to DRAGON Marketplace!</b>\n\nPlease join our official channel before using the bot.", {
-    inline_keyboard: [
-      [{ text: "📢 Join Official Channel", url: "https://t.me/DRAGONMarketplace" }],
-      [{ text: "✅ I Have Joined", callback_data: "check_join" }]
-    ]
-  });
+async function showJoinMessage(env, chatId, firstName = "") {
+  const name = firstName ? `, <b>${esc(firstName)}</b>` : "";
+  return sendMessage(
+    env,
+    chatId,
+    `🐉 <b>WELCOME TO DRAGON MARKETPLACE</b> 🐉\n` +
+    `<i>Earn. Promote. Grow.</i>\n\n` +
+    `Hello${name}! You are one step away from unlocking the most trusted Telegram Earn & Promote ecosystem.\n\n` +
+    `🔥 <b>What you get inside:</b>\n` +
+    `• 🎬 Watch Ads → <b>100 DRAGON</b> per ad\n` +
+    `• 📢 Join Channels & Groups → <b>750 DRAGON</b>\n` +
+    `• 👁 View Posts → <b>150 DRAGON</b>\n` +
+    `• ❤️ React to Posts → <b>250 DRAGON</b>\n` +
+    `• 🤖 Test Bots & Mini Apps → up to <b>3,000 DRAGON</b>\n` +
+    `• 👥 Refer Friends → <b>2,500 DRAGON</b> per friend\n\n` +
+    `🛡 <b>Why DRAGON?</b>\n` +
+    `✅ Auto-verified tasks\n` +
+    `✅ Instant balance credit\n` +
+    `✅ 14-day protection for advertisers\n` +
+    `✅ 24/7 real human support\n\n` +
+    `📢 <b>Step 1:</b> Join our official channel below to verify your account.\n` +
+    `📢 <b>Step 2:</b> Tap <b>✅ I Have Joined</b> and start earning.`,
+    {
+      inline_keyboard: [
+        [{ text: "📢 Join Official Channel", url: "https://t.me/DRAGONMarketplace" }],
+        [{ text: "✅ I Have Joined", callback_data: "check_join" }]
+      ]
+    }
+  );
 }
 
-async function showHome(env, chatId, userId) {
+async function showHome(env, chatId, userId, firstName = "") {
   const keyboard = await menuKeyboard(env, userId);
-  return sendMessage(env, chatId, "🐉 <b>DRAGON Marketplace</b>\n\nEarn. Promote. Grow.\n\nChoose an option from the menu below.", keyboard);
+  const name = firstName ? `, <b>${esc(firstName)}</b>` : "";
+  return sendMessage(
+    env,
+    chatId,
+    `🐉 <b>DRAGON MARKETPLACE</b> 🐉\n` +
+    `<i>Earn. Promote. Grow.</i>\n\n` +
+    `Welcome back${name}! Your dashboard is ready.\n\n` +
+    `⚡ <b>Quick actions</b>\n` +
+    `• 💰 <b>My Balance</b> — check available & reserved DRAGON\n` +
+    `• 🎬 <b>Watch Ads</b> — earn 100 DRAGON per ad\n` +
+    `• ⚡ <b>Earn DRAGON</b> — channels, groups, views, reactions, bots\n` +
+    `• 📢 <b>Promote</b> — launch campaigns with real verified users\n` +
+    `• 👥 <b>Refer Friends</b> — earn 2,500 DRAGON per qualified friend\n\n` +
+    `🛡 <i>All tasks are auto-verified. Fast payouts. Real users only.</i>\n\n` +
+    `👇 Choose an option from the menu below.`,
+    keyboard
+  );
 }
 
 async function getBalance(env, userId) {
@@ -718,49 +756,72 @@ async function startCampaign(env, chatId, user) {
 
 async function askDestination(env, chatId, campaignType) {
   if (campaignType === "reactions" || campaignType === "views") {
-    return sendMessage(env, chatId, "Step 2 of 6: send the post link.\n\nAdd <b>@dragon_promotion_bot</b> as an admin of the channel first, then send a link like <code>t.me/yourchannel/42</code>.", cancelKeyboard());
+    return sendMessage(env, chatId,
+      `🔗 <b>Post Promotion</b> — Step 2 of 6\n\n` +
+      `Send the post link (e.g. <code>t.me/yourchannel/42</code>).\n\n` +
+      `🔐 <b>Required Setup:</b>\n` +
+      `1️⃣ Open your channel → tap <b>Channel Name</b>\n` +
+      `2️⃣ Go to <b>Administrators</b> → <b>Add Administrator</b>\n` +
+      `3️⃣ Select <b>@dragon_promotion_bot</b>\n` +
+      `4️⃣ Enable admin permissions and tap <b>Save</b>`,
+      cancelKeyboard()
+    );
   }
   if (campaignType === "bot") {
-    return sendMessage(env, chatId, "Step 2 of 6: send the bot link, for example <code>t.me/YourBot</code> or <code>@YourBot</code>.\n\nUsers will start your bot and submit a screenshot. No admin rights are needed.", cancelKeyboard());
+    return sendMessage(env, chatId,
+      `🤖 <b>Bot Promotion</b> — Step 2 of 6\n\n` +
+      `Send your bot link (e.g. <code>t.me/YourBot</code> or <code>@YourBot</code>).\n\n` +
+      `✨ Users will start your bot and submit a screenshot. No admin rights required.`,
+      cancelKeyboard()
+    );
   }
   if (campaignType === "miniapp") {
-    return sendMessage(env, chatId, "Step 2 of 6: send the Mini App link, for example <code>t.me/YourBot/appname</code>.\n\nUsers will open the Mini App and submit screenshots of the screens you describe. No admin rights are needed.", cancelKeyboard());
-  }
-
-  if (campaignType === "premium7" || campaignType === "premium30") {
-    const days = campaignType === "premium7" ? "7" : "30";
     return sendMessage(env, chatId,
-      `Step 2 of 6: send the channel link for Premium Boost (${days} days).\n\n` +
-      `<b>First, add the bot as admin:</b>\n` +
-      `1. Open your channel in Telegram.\n` +
-      `2. Tap the channel name → <b>Administrators</b> → <b>Add Administrator</b>.\n` +
-      `3. Search for <b>@dragon_promotion_bot</b> and select it.\n` +
-      `4. Turn on <b>View members</b>, then save.\n\n` +
-      `Then send the link, for example <code>t.me/yourchannel</code> or <code>@yourchannel</code>.`,
+      `🧩 <b>Mini App Promotion</b> — Step 2 of 6\n\n` +
+      `Send your Mini App link (e.g. <code>t.me/YourBot/appname</code>).\n\n` +
+      `✨ Users will open the Mini App and submit screenshots based on your instructions. No admin rights required.`,
       cancelKeyboard()
     );
   }
 
-  const place = campaignType === "channel" ? "channel" : "group";
-  const example = place === "channel" ? "yourchannel" : "yourgroup";
+  if (campaignType === "premium7" || campaignType === "premium30") {
+    const days = campaignType === "premium7" ? "7 Days" : "30 Days";
+    return sendMessage(env, chatId,
+      `⚡ <b>Premium Boost (${days})</b> — Step 2 of 6\n\n` +
+      `Send your channel link (e.g. <code>t.me/yourchannel</code> or <code>@yourchannel</code>).\n\n` +
+      `🔐 <b>Required Admin Access:</b>\n` +
+      `1️⃣ Open your channel and tap the <b>Channel Name</b>\n` +
+      `2️⃣ Go to <b>Administrators</b> → <b>Add Administrator</b>\n` +
+      `3️⃣ Search for <b>@dragon_promotion_bot</b> and select it\n` +
+      `4️⃣ Grant admin permissions and tap <b>Save</b>\n` +
+      `5️⃣ Return here and send your channel link`,
+      cancelKeyboard()
+    );
+  }
+
+  const isChannel = campaignType === "channel";
+  const place = isChannel ? "Channel" : "Group";
+  const example = isChannel ? "yourchannel" : "yourgroup";
+
   return sendMessage(env, chatId,
-    `Step 2 of 6: send the ${place} link.\n\n` +
-    `<b>First, add the bot as admin:</b>\n` +
-    `1. Open your ${place} in Telegram.\n` +
-    `2. Tap the ${place} name, then <b>Administrators</b>, then <b>Add Administrator</b>.\n` +
-    `3. Search for <b>@dragon_promotion_bot</b> and select it.\n` +
-    `4. Turn on <b>View members</b> (or Invite users), then save.\n\n` +
-    `Then send the link, for example <code>t.me/${example}</code> or <code>@${example}</code>.`,
+    `${isChannel ? "📢" : "👥"} <b>${place} Promotion</b> — Step 2 of 6\n\n` +
+    `Send your ${place.toLowerCase()} link (e.g. <code>t.me/${example}</code> or <code>@${example}</code>).\n\n` +
+    `🔐 <b>Required Admin Access:</b>\n` +
+    `1️⃣ Open your ${place.toLowerCase()} and tap the <b>${place} Name</b>\n` +
+    `2️⃣ Go to <b>Administrators</b> → <b>Add Administrator</b>\n` +
+    `3️⃣ Search for <b>@dragon_promotion_bot</b> and select it\n` +
+    `4️⃣ Enable admin permissions and tap <b>Save</b>\n` +
+    `5️⃣ Return here and send your ${place.toLowerCase()} link`,
     cancelKeyboard()
   );
 }
 
 async function askDescription(env, chatId) {
-  return sendMessage(env, chatId, "Step 3 of 6: describe what users will receive or do (5 to 300 characters).\n\nFor Bot or Mini App campaigns, write clearly what the user must do.", cancelKeyboard());
+  return sendMessage(env, chatId, "📝 <b>Step 3 of 6</b>\n\nDescribe what users will receive or do (5 to 300 characters).\n\nFor Bot or Mini App campaigns, write clear instructions for the user.", cancelKeyboard());
 }
 
 async function askQuantity(env, chatId) {
-  return sendMessage(env, chatId, `Step 5 of 6: choose the number of people (minimum ${SUBSCRIBER_MIN_QTY}).`, {
+  return sendMessage(env, chatId, `🔢 <b>Step 5 of 6</b>\n\nChoose the number of people (minimum ${SUBSCRIBER_MIN_QTY}).`, {
     inline_keyboard: [
       QTY_PRESETS.slice(0, 3).map(n => ({ text: fmt(n), callback_data: "promo_qty_" + n })),
       QTY_PRESETS.slice(3).map(n => ({ text: fmt(n), callback_data: "promo_qty_" + n })),
@@ -781,14 +842,18 @@ async function showSummary(env, chatId, user, d) {
     ? { inline_keyboard: [[{ text: "✅ Confirm and Publish", callback_data: "promo_confirm" }], [{ text: "✖️ Cancel Campaign", callback_data: "promo_cancel" }]] }
     : { inline_keyboard: [[{ text: "✖️ Cancel Campaign", callback_data: "promo_cancel" }]] };
 
-  const proofNote = (d.campaign_type === "bot" || d.campaign_type === "miniapp") ? `\nScreenshots attached: ${JSON.parse(d.proofs || "[]").length}` : "";
+  const proofNote = (d.campaign_type === "bot" || d.campaign_type === "miniapp") ? `\n📸 Screenshots attached: ${JSON.parse(d.proofs || "[]").length}` : "";
 
   return sendMessage(env, chatId,
-    "🧾 <b>Order summary</b>\n\n" +
-    `Type: ${esc(info.label)}\nDestination: ${esc(d.destination)}\nDescription: ${esc(d.description)}\n` +
-    `Quantity: ${fmt(d.quantity)}\nPrice per person: ${fmt(info.unit)} DRAGON\n` +
-    `Total: <b>${fmt(total)} DRAGON</b>\nYour available balance: ${fmt(available)} DRAGON${proofNote}\n\n` +
-    (enough ? "Confirm to reserve this amount. Unused DRAGON is returned if you cancel." : "⚠️ Insufficient DRAGON balance for this order."),
+    "🧾 <b>Order Summary</b>\n\n" +
+    `📌 Type: ${esc(info.label)}\n` +
+    `🔗 Destination: ${esc(d.destination)}\n` +
+    `📝 Description: ${esc(d.description)}\n` +
+    `👥 Quantity: ${fmt(d.quantity)}\n` +
+    `💰 Price per person: ${fmt(info.unit)} DRAGON\n` +
+    `💳 Total: <b>${fmt(total)} DRAGON</b>\n` +
+    `💼 Your available balance: ${fmt(available)} DRAGON${proofNote}\n\n` +
+    (enough ? "✅ Confirm to reserve this amount. Unused DRAGON is returned if you cancel." : "⚠️ Insufficient DRAGON balance for this order."),
     keyboard
   );
 }
@@ -811,7 +876,6 @@ async function createCampaign(env, chatId, user) {
   let username = null, postId = null;
   const isReaction = d.campaign_type === "reactions";
   const isView = d.campaign_type === "views";
-  const isPremiumBoost = d.campaign_type === "premium7" || d.campaign_type === "premium30";
   const isProofKind = d.campaign_type === "bot" || d.campaign_type === "miniapp";
 
   if (isReaction || isView) {
@@ -923,15 +987,16 @@ async function cancelCampaign(env, chatId, user, campaignId) {
 }
 
 function pricingText() {
-  return "💲 <b>Campaign pricing</b>\n\n" +
-    "Channel or group members: 750 DRAGON each\n" +
-    "Post Views: 150 DRAGON each\n" +
-    "Post reactions: 250 DRAGON each\n" +
-    "Bot start: 2,500 DRAGON each\n" +
-    "Mini App action: 3,000 DRAGON each\n" +
-    "⚡ Premium Boost 7 days: 25,000 DRAGON / subscriber\n" +
-    "⚡ Premium Boost 30 days: 45,000 DRAGON / subscriber\n" +
-    `Minimum order: ${SUBSCRIBER_MIN_QTY}\n\nExample: 50 channel members = 37,500 DRAGON`;
+  return "💲 <b>Campaign Pricing</b>\n\n" +
+    "📢 Channel or Group Members: 750 DRAGON each\n" +
+    "👁 Post Views: 150 DRAGON each\n" +
+    "❤️ Post Reactions: 250 DRAGON each\n" +
+    "🤖 Bot Start: 2,500 DRAGON each\n" +
+    "🧩 Mini App Action: 3,000 DRAGON each\n" +
+    "⚡ Premium Boost 7 Days: 25,000 DRAGON / subscriber\n" +
+    "⚡ Premium Boost 30 Days: 45,000 DRAGON / subscriber\n\n" +
+    `📌 Minimum order: ${SUBSCRIBER_MIN_QTY}\n` +
+    "Example: 50 channel members = 37,500 DRAGON";
 }
 
 async function handlePromoCallback(env, chatId, user, data) {
@@ -1053,16 +1118,22 @@ async function handleDraftText(env, chatId, user, draft, text) {
 
   if (draft.step === "destination") {
     const normalized = validateDestination(draft.campaign_type, text);
-    if (!normalized) return sendMessage(env, chatId, "❌ Invalid link.", cancelKeyboard());
+    if (!normalized) return sendMessage(env, chatId, "❌ Invalid link. Please send a valid Telegram link.", cancelKeyboard());
 
     if (draft.campaign_type === "reactions" || draft.campaign_type === "views") {
       const parsed = parsePostDestination(normalized);
-      if (!parsed) return sendMessage(env, chatId, "❌ Send a post link like t.me/yourchannel/42", cancelKeyboard());
-      if (!(await botIsAdminIn(env, normalized))) return sendMessage(env, chatId, "❌ Bot is not admin.", cancelKeyboard());
+      if (!parsed) return sendMessage(env, chatId, "❌ Send a post link like <code>t.me/yourchannel/42</code>", cancelKeyboard());
+      if (!(await botIsAdminIn(env, normalized))) return sendMessage(env, chatId,
+        `⚠️ <b>Admin Access Required</b>\n\nI couldn't verify administrator permissions for <b>@dragon_promotion_bot</b>.\n\nPlease add the bot as an administrator, then send the link again.`,
+        cancelKeyboard()
+      );
     } else if (draft.campaign_type !== "bot" && draft.campaign_type !== "miniapp") {
       if (!(await botIsAdminIn(env, normalized))) {
-        const place = "channel";
-        return sendMessage(env, chatId, `❌ Bot is not an admin of that ${place}. Add it with View members turned on.`, cancelKeyboard());
+        const place = "channel or group";
+        return sendMessage(env, chatId,
+          `⚠️ <b>Admin Access Required</b>\n\nI couldn't verify administrator permissions for <b>@dragon_promotion_bot</b> in that ${place}.\n\nPlease add the bot as an administrator, then send the link again.`,
+          cancelKeyboard()
+        );
       }
     }
 
@@ -1099,7 +1170,7 @@ async function handleDraftText(env, chatId, user, draft, text) {
 
 // ---------- MAIN ACTIONS ----------
 async function handleAction(env, chatId, user, action) {
-  if (action === "menu") return showHome(env, chatId, user.id);
+  if (action === "menu") return showHome(env, chatId, user.id, user.first_name);
   if (action === "promote") return showPromoteMainMenu(env, chatId, user);
 
   if (action === "balance") {
@@ -1186,10 +1257,10 @@ async function handleCallback(env, callback, ctx) {
   if (data === "check_join") {
     if (!(await isMember(env, user.id))) return sendMessage(env, chatId, "❌ Join the channel first.");
     await registerUser(env, user);
-    return showHome(env, chatId, user.id);
+    return showHome(env, chatId, user.id, user.first_name);
   }
 
-  if (!(await isMember(env, user.id))) return showJoinMessage(env, chatId);
+  if (!(await isMember(env, user.id))) return showJoinMessage(env, chatId, user.first_name);
   await registerUser(env, user);
 
   if (data === "earn_views" || data.startsWith("view_")) return handleViewCallback(env, chatId, user, data, ctx);
@@ -1241,13 +1312,13 @@ async function handleMessage(env, message) {
     await env.DB.prepare(`DELETE FROM proof_upload_drafts WHERE telegram_id = ?`).bind(String(user.id)).run();
     if (!(await isMember(env, user.id))) {
       await registerUser(env, user, referrer);
-      return showJoinMessage(env, chatId);
+      return showJoinMessage(env, chatId, user.first_name);
     }
     await registerUser(env, user, referrer);
-    return showHome(env, chatId, user.id);
+    return showHome(env, chatId, user.id, user.first_name);
   }
 
-  if (!(await isMember(env, user.id))) return showJoinMessage(env, chatId);
+  if (!(await isMember(env, user.id))) return showJoinMessage(env, chatId, user.first_name);
   await registerUser(env, user);
 
   if (MENU[text]) {
@@ -1261,7 +1332,7 @@ async function handleMessage(env, message) {
   if (text === "/balance") return handleAction(env, chatId, user, "balance");
   if (text === "/help") return sendMessage(env, chatId, "Use the menu at the bottom.\n\nSupport: " + SUPPORT);
 
-  return showHome(env, chatId, user.id);
+  return showHome(env, chatId, user.id, user.first_name);
 }
 
 // ---------- WEB APP AUTH AND API ----------
