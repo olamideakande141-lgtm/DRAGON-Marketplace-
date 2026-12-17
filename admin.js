@@ -439,18 +439,20 @@ export async function handleAdminApi(request, env) {
       return Response.json({ ok: true });
     }
 
-    // ---------- BULK CREDIT (requires reason) ----------
+    // ---------- BULK CREDIT (new / 7days / ALL) ----------
     if (path === "/admin-api/bulk-credit" && request.method === "POST") {
       const body = await request.json();
       const amount = Number(body.amount);
-      const scope = body.scope === "7days" ? "7days" : "new";
+      const scope = body.scope === "7days" ? "7days" : body.scope === "all" ? "all" : "new";
       const reason = String(body.reason || "").trim();
 
       if (!Number.isSafeInteger(amount) || amount <= 0) return bad("Amount must be a positive whole number.");
       if (reason.length < 3) return bad("Reason must be at least 3 characters.");
 
       let rows;
-      if (scope === "7days") {
+      if (scope === "all") {
+        rows = await env.DB.prepare(`SELECT telegram_id FROM users`).all();
+      } else if (scope === "7days") {
         rows = await env.DB.prepare(`
           SELECT telegram_id FROM users
           WHERE new_user_credited = 0 AND joined_at >= datetime('now', '-7 days')
@@ -466,10 +468,16 @@ export async function handleAdminApi(request, env) {
 
       for (const u of users) {
         const uid = String(u.telegram_id);
-        const claim = await env.DB.prepare(`
-          UPDATE users SET new_user_credited = 1 WHERE telegram_id = ? AND new_user_credited = 0
-        `).bind(uid).run();
-        if (!claim.meta || claim.meta.changes !== 1) continue;
+
+        if (scope !== "all") {
+          const claim = await env.DB.prepare(`
+            UPDATE users SET new_user_credited = 1 WHERE telegram_id = ? AND new_user_credited = 0
+          `).bind(uid).run();
+          if (!claim.meta || claim.meta.changes !== 1) continue;
+        } else {
+          // Credit ALL users regardless of whether they were previously credited
+          await env.DB.prepare(`UPDATE users SET new_user_credited = 1 WHERE telegram_id = ?`).bind(uid).run();
+        }
 
         await env.DB.batch([
           env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(uid),
