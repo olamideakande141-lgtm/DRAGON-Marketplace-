@@ -1,7 +1,6 @@
 import { showBroadcastMenu, handleBroadcastCallback, handleBroadcastContent } from "./broadcast.js";
 
 const OWNER_ID = "8323896060";
-const MAIN_CHANNEL = "@DRAGONMarketplace";
 const bad = message => Response.json({ error: message }, { status: 400 });
 const esc = v => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -368,26 +367,26 @@ export async function handleAdminApi(request, env) {
 
     // ---------- FORCE CHANNELS ----------
     if (path === "/admin-api/force-channels" && request.method === "GET") {
-      const extras = await env.DB.prepare(`SELECT id, username, title, created_at FROM force_channels ORDER BY id ASC`).all();
-      return Response.json({ main: MAIN_CHANNEL, extras: extras.results || [] });
+      const main = await env.DB.prepare(`SELECT id, username, title, created_at FROM force_channels WHERE is_main = 1 LIMIT 1`).first();
+      const extras = await env.DB.prepare(`SELECT id, username, title, created_at FROM force_channels WHERE is_main = 0 ORDER BY id ASC`).all();
+      return Response.json({ main: main || null, extras: extras.results || [] });
     }
 
     if (path === "/admin-api/force-channels/add" && request.method === "POST") {
       const body = await request.json();
-      let raw = String(body.username || "").trim();
+      const raw = String(body.username || "").trim();
+      const title = String(body.title || "").trim();
       if (!raw) return bad("Username required.");
 
-      // Accept @username or t.me/username
       const m = raw.match(/^(?:https?:\/\/)?(?:t\.me\/)?@?([A-Za-z][A-Za-z0-9_]{4,})$/i);
       if (!m) return bad("Enter a valid channel username or link.");
       const username = "@" + m[1];
 
-      if (username.toLowerCase() === MAIN_CHANNEL.toLowerCase()) {
-        return bad("The main force channel cannot be modified or re-added.");
-      }
+      const existing = await env.DB.prepare(`SELECT id FROM force_channels WHERE LOWER(username) = LOWER(?)`).bind(username).first();
+      if (existing) return bad("This channel is already in the force list.");
 
       try {
-        await env.DB.prepare(`INSERT INTO force_channels (username, title) VALUES (?, ?)`).bind(username, body.title || "").run();
+        await env.DB.prepare(`INSERT INTO force_channels (username, title, is_main) VALUES (?, ?, 0)`).bind(username, title).run();
       } catch {
         return bad("This channel is already in the force list.");
       }
@@ -396,27 +395,59 @@ export async function handleAdminApi(request, env) {
       return Response.json({ ok: true, username });
     }
 
+    if (path === "/admin-api/force-channels/edit" && request.method === "POST") {
+      const body = await request.json();
+      const id = Number(body.id);
+      const raw = String(body.username || "").trim();
+      const title = String(body.title || "").trim();
+
+      if (!id) return bad("Invalid channel id.");
+      if (!raw) return bad("New channel link is required.");
+
+      const old = await env.DB.prepare(`SELECT id, username, title, is_main FROM force_channels WHERE id = ?`).bind(id).first();
+      if (!old) return bad("Force channel not found.");
+
+      const m = raw.match(/^(?:https?:\/\/)?(?:t\.me\/)?@?([A-Za-z][A-Za-z0-9_]{4,})$/i);
+      if (!m) return bad("Enter a valid channel username or link.");
+      const username = "@" + m[1];
+
+      const conflict = await env.DB.prepare(`SELECT id FROM force_channels WHERE LOWER(username) = LOWER(?) AND id != ?`).bind(username, id).first();
+      if (conflict) return bad("That username is already used by another force channel.");
+
+      try {
+        await env.DB.prepare(`UPDATE force_channels SET username = ?, title = ? WHERE id = ?`)
+          .bind(username, title, id).run();
+      } catch {
+        return bad("That username is already used by another force channel.");
+      }
+
+      await writeAudit(env, adminId, "force_channel_edit", id, old.username + " | " + old.title, username + " | " + title, "Admin edited force channel");
+      return Response.json({ ok: true, username });
+    }
+
     if (path === "/admin-api/force-channels/remove" && request.method === "POST") {
       const body = await request.json();
       const id = Number(body.id);
       if (!id) return bad("Invalid id.");
 
-      const row = await env.DB.prepare(`SELECT username FROM force_channels WHERE id = ?`).bind(id).first();
+      const row = await env.DB.prepare(`SELECT username, is_main FROM force_channels WHERE id = ?`).bind(id).first();
       if (!row) return bad("Force channel not found.");
-      if (row.username.toLowerCase() === MAIN_CHANNEL.toLowerCase()) return bad("The main force channel cannot be removed.");
+      if (row.is_main === 1) return bad("The main force channel cannot be deleted. You can edit its link, but not remove it.");
 
       await env.DB.prepare(`DELETE FROM force_channels WHERE id = ?`).bind(id).run();
       await writeAudit(env, adminId, "force_channel_remove", row.username, "present", "removed", "Admin removed force channel");
       return Response.json({ ok: true });
     }
 
-    // ---------- BULK CREDIT NEW / 7-DAY USERS ----------
+    // ---------- BULK CREDIT (requires reason) ----------
     if (path === "/admin-api/bulk-credit" && request.method === "POST") {
       const body = await request.json();
       const amount = Number(body.amount);
       const scope = body.scope === "7days" ? "7days" : "new";
+      const reason = String(body.reason || "").trim();
 
       if (!Number.isSafeInteger(amount) || amount <= 0) return bad("Amount must be a positive whole number.");
+      if (reason.length < 3) return bad("Reason must be at least 3 characters.");
 
       let rows;
       if (scope === "7days") {
@@ -444,15 +475,20 @@ export async function handleAdminApi(request, env) {
           env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(uid),
           env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(amount, uid),
           env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`)
-            .bind(uid, amount, "Welcome bonus from admin")
+            .bind(uid, amount, `Admin bulk credit (${scope}): ${reason}`)
         ]);
 
-        await send(env, uid, `🎁 <b>Welcome Bonus!</b>\n\nAn admin has credited <b>${amount.toLocaleString()} DRAGON</b> to your main balance.\n\nStart earning more with /start`);
+        await send(env, uid,
+          `🎁 <b>Balance Credited!</b>\n\n` +
+          `An admin has added <b>${amount.toLocaleString()} DRAGON</b> to your main balance.\n\n` +
+          `<b>Reason:</b> ${esc(reason)}\n\n` +
+          `Tap /start to continue.`
+        );
         credited++;
         if (credited % 20 === 0) await new Promise(r => setTimeout(r, 500));
       }
 
-      await writeAudit(env, adminId, "bulk_credit_" + scope, "users", "", String(credited), "Credited " + amount + " DRAGON");
+      await writeAudit(env, adminId, "bulk_credit_" + scope, "users", "", String(credited), `${reason} (${amount} DRAGON each)`);
       return Response.json({ ok: true, credited, amount, total: credited * amount });
     }
 
