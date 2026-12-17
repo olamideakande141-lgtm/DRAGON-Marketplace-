@@ -67,6 +67,8 @@
   .feedback.err { background: rgba(239,68,68,.15); color: #f87171; border: 1px solid rgba(239,68,68,.4); }
   .locked-tag { font-size: 10px; background: rgba(59,130,246,.2); color: #60a5fa; padding: 3px 8px; border-radius: 6px; font-weight: 800; text-transform: uppercase; }
   .hint { font-size: 12px; color: #94a3b8; margin-top: 6px; }
+  .bulk-buttons { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  .bulk-buttons button { width: 100%; }
 </style>
 </head>
 <body>
@@ -102,18 +104,25 @@
 </div>
 
 <div id="tab-users" class="hidden">
-  <h3 style="font-size:16px;">Bulk Credit New Users</h3>
+  <h3 style="font-size:16px;">Bulk Credit Users</h3>
   <div class="card">
     <label class="field-label">Amount per user (DRAGON)</label>
     <input type="number" id="bulk-amount" placeholder="e.g. 1000" min="1">
     <label class="field-label">Reason (required)</label>
     <input type="text" id="bulk-reason" placeholder="e.g. Welcome bonus">
-    <div class="flex">
-      <button class="btn-green" style="flex:1;" onclick="bulkCredit('new')">🎁 Credit New Users</button>
-      <button class="btn-blue" style="flex:1;" onclick="bulkCredit('7days')">📅 Credit Last 7 Days</button>
+
+    <div class="bulk-buttons">
+      <button class="btn-green" onclick="bulkCredit('new')">🎁 Credit New Users</button>
+      <button class="btn-blue" onclick="bulkCredit('7days')">📅 Credit Last 7 Days</button>
+      <button class="btn-red" onclick="bulkCredit('all')">👥 Credit ALL Users</button>
     </div>
+
     <div id="bulk-feedback" class="feedback hidden"></div>
-    <p class="hint">Credited users are marked as no longer new and will not receive another bulk credit.</p>
+    <p class="hint">
+      • <b>New Users</b> → only users with <code>new_user_credited = 0</code><br>
+      • <b>Last 7 Days</b> → uncredited users who joined within 7 days<br>
+      • <b>ALL Users</b> → every user in the database, even already credited ones
+    </p>
   </div>
 
   <h3 style="font-size:16px;">Manage Users</h3>
@@ -454,7 +463,11 @@ async function bulkCredit(scope) {
     return;
   }
 
-  const label = scope === '7days' ? 'last 7 days uncredited users' : 'all new uncredited users';
+  const label =
+    scope === 'all' ? 'ALL users in database' :
+    scope === '7days' ? 'last 7 days uncredited users' :
+    'all new uncredited users';
+
   if (!confirm(`Credit ${amount.toLocaleString()} DRAGON to ${label}?\nReason: ${reason}`)) return;
 
   try {
