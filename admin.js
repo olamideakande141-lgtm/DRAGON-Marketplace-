@@ -331,9 +331,49 @@ export async function handleAdminApi(request, env) {
       return Response.json({ ok: true });
     }
 
+    // ---------- BROADCAST PHOTO UPLOAD ----------
+    if (path === "/admin-api/broadcast/upload-photo" && request.method === "POST") {
+      const body = await request.json();
+      const base64 = String(body.file_base64 || "");
+      const mime = String(body.mime || "image/jpeg");
+      if (!base64) return bad("No image data.");
+
+      let bytes;
+      try {
+        const binary = atob(base64);
+        bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      } catch {
+        return bad("Invalid image data.");
+      }
+
+      const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
+      const form = new FormData();
+      form.append("chat_id", OWNER_ID);
+      form.append("photo", new File([bytes], "photo." + ext, { type: mime }));
+
+      const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`, {
+        method: "POST",
+        body: form
+      });
+      const data = await res.json();
+
+      if (!data.ok) {
+        return bad("Telegram upload failed: " + (data.description || "unknown"));
+      }
+
+      const photos = data.result?.photo || [];
+      const fileId = photos.length ? photos[photos.length - 1].file_id : null;
+      if (!fileId) return bad("Telegram did not return a file_id.");
+
+      return Response.json({ ok: true, file_id: fileId });
+    }
+
+    // ---------- BROADCAST ----------
     if (path === "/admin-api/broadcast" && request.method === "POST") {
-      const { target, text, photo_url } = await request.json();
-      if (!text && !photo_url) return bad("Text or Image URL required.");
+      const { target, text, photo_url, photo_id } = await request.json();
+      const photo = photo_id || photo_url || null;
+      if (!text && !photo) return bad("Text or Image required.");
 
       let targets = [];
       if (target === 'chats') {
@@ -347,10 +387,10 @@ export async function handleAdminApi(request, env) {
       let sent = 0;
       for (const t of targets) {
         try {
-          if (photo_url) {
+          if (photo) {
             await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`, {
               method: "POST", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ chat_id: t, photo: photo_url, caption: text, parse_mode: "HTML" })
+              body: JSON.stringify({ chat_id: t, photo: photo, caption: text, parse_mode: "HTML" })
             });
           } else {
             await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
@@ -475,7 +515,6 @@ export async function handleAdminApi(request, env) {
           `).bind(uid).run();
           if (!claim.meta || claim.meta.changes !== 1) continue;
         } else {
-          // Credit ALL users regardless of whether they were previously credited
           await env.DB.prepare(`UPDATE users SET new_user_credited = 1 WHERE telegram_id = ?`).bind(uid).run();
         }
 
