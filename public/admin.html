@@ -65,10 +65,8 @@
   .feedback { margin-top: 10px; padding: 10px; border-radius: 8px; font-size: 13px; text-align: center; }
   .feedback.ok { background: rgba(16,185,129,.15); color: #34d399; border: 1px solid rgba(16,185,129,.4); }
   .feedback.err { background: rgba(239,68,68,.15); color: #f87171; border: 1px solid rgba(239,68,68,.4); }
-  .toggle-row { display: flex; justify-content: space-between; align-items: center; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
-  .toggle-switch { position: relative; width: 52px; height: 28px; background: var(--card2); border-radius: 14px; cursor: pointer; flex-shrink: 0; }
-  .toggle-switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; background: white; border-radius: 50%; }
   .locked-tag { font-size: 10px; background: rgba(59,130,246,.2); color: #60a5fa; padding: 3px 8px; border-radius: 6px; font-weight: 800; text-transform: uppercase; }
+  .hint { font-size: 12px; color: #94a3b8; margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -108,14 +106,14 @@
   <div class="card">
     <label class="field-label">Amount per user (DRAGON)</label>
     <input type="number" id="bulk-amount" placeholder="e.g. 1000" min="1">
+    <label class="field-label">Reason (required)</label>
+    <input type="text" id="bulk-reason" placeholder="e.g. Welcome bonus">
     <div class="flex">
       <button class="btn-green" style="flex:1;" onclick="bulkCredit('new')">🎁 Credit New Users</button>
       <button class="btn-blue" style="flex:1;" onclick="bulkCredit('7days')">📅 Credit Last 7 Days</button>
     </div>
     <div id="bulk-feedback" class="feedback hidden"></div>
-    <p style="font-size:12px;color:#94a3b8;margin-top:8px;">
-      Credited users are marked as no longer new.
-    </p>
+    <p class="hint">Credited users are marked as no longer new and will not receive another bulk credit.</p>
   </div>
 
   <h3 style="font-size:16px;">Manage Users</h3>
@@ -126,18 +124,8 @@
 <div id="tab-force" class="hidden">
   <h3 style="font-size:16px;">Force Channels</h3>
 
-  <div class="card">
-    <div class="user-card-top">
-      <div>
-        <div class="user-name">📢 @DRAGONMarketplace</div>
-        <div class="user-meta">Main force channel — required for everyone</div>
-      </div>
-      <span class="locked-tag">Locked</span>
-    </div>
-    <p style="font-size:12px;color:#94a3b8;margin:8px 0 0;">
-      This channel cannot be edited or removed.
-    </p>
-  </div>
+  <div id="force-main-card"></div>
+  <div id="force-list"></div>
 
   <div class="card">
     <label class="field-label">Add Extra Force Channel</label>
@@ -146,8 +134,6 @@
     <button class="btn-green" onclick="addForceChannel()">➕ Add Force Channel</button>
     <div id="force-feedback" class="feedback hidden"></div>
   </div>
-
-  <div id="force-list"></div>
 </div>
 
 <div id="tab-broadcast" class="hidden">
@@ -184,6 +170,24 @@
     </div>
     <button class="btn-blue" id="modal-submit" onclick="submitUserAction()" disabled>Select an action above</button>
     <div id="modal-feedback" class="feedback hidden"></div>
+  </div>
+</div>
+
+<div id="force-modal" class="modal-backdrop hidden" onclick="closeForceModalOnBackdrop(event)">
+  <div class="modal" onclick="event.stopPropagation()">
+    <div class="modal-header">
+      <div class="modal-title">✏️ Edit Force Channel</div>
+      <button class="close-btn" onclick="closeForceModal()">✕</button>
+    </div>
+    <input type="hidden" id="force-edit-id">
+    <input type="hidden" id="force-edit-ismain">
+    <label class="field-label">Channel link / username</label>
+    <input type="text" id="force-edit-username" placeholder="@newchannel or t.me/newchannel">
+    <label class="field-label">Display title</label>
+    <input type="text" id="force-edit-title" placeholder="Display title (optional)">
+    <div id="force-edit-hint" class="hint"></div>
+    <button class="btn-blue" id="force-edit-submit" onclick="submitForceEdit()">💾 Save Changes</button>
+    <div id="force-edit-feedback" class="feedback hidden"></div>
   </div>
 </div>
 
@@ -434,21 +438,31 @@ function showModalFeedback(msg, ok) {
 // ---------- BULK CREDIT ----------
 async function bulkCredit(scope) {
   const amount = Number(document.getElementById('bulk-amount').value);
+  const reason = document.getElementById('bulk-reason').value.trim();
   const fb = document.getElementById('bulk-feedback');
+
   if (!amount || amount <= 0 || !Number.isInteger(amount)) {
     fb.textContent = 'Enter a valid whole number amount.';
     fb.className = 'feedback err';
     fb.classList.remove('hidden');
     return;
   }
+  if (reason.length < 3) {
+    fb.textContent = 'Please enter a reason (at least 3 characters).';
+    fb.className = 'feedback err';
+    fb.classList.remove('hidden');
+    return;
+  }
+
   const label = scope === '7days' ? 'last 7 days uncredited users' : 'all new uncredited users';
-  if (!confirm(`Credit ${amount.toLocaleString()} DRAGON to ${label}?`)) return;
+  if (!confirm(`Credit ${amount.toLocaleString()} DRAGON to ${label}?\nReason: ${reason}`)) return;
 
   try {
-    const res = await api('/admin-api/bulk-credit', { amount, scope });
+    const res = await api('/admin-api/bulk-credit', { amount, scope, reason });
     fb.textContent = `✅ Credited ${res.credited} users with ${amount.toLocaleString()} DRAGON each (Total: ${res.total.toLocaleString()} DRAGON).`;
     fb.className = 'feedback ok';
     fb.classList.remove('hidden');
+    document.getElementById('bulk-reason').value = '';
     doSearchUsers();
   } catch(e) {
     fb.textContent = '❌ ' + e.message;
@@ -459,25 +473,53 @@ async function bulkCredit(scope) {
 
 // ---------- FORCE CHANNELS ----------
 async function loadForceChannels() {
+  const mainCard = document.getElementById('force-main-card');
   const list = document.getElementById('force-list');
   list.innerHTML = '<p style="text-align:center;color:#94a3b8;">Loading...</p>';
   try {
     const d = await api('/admin-api/force-channels');
+
+    if (d.main) {
+      const safeTitle = (d.main.title || '').replace(/'/g, "\\'");
+      mainCard.innerHTML = `
+        <div class="card" style="border-color: rgba(59,130,246,.4);">
+          <div class="user-card-top">
+            <div>
+              <div class="user-name">📢 ${d.main.username} <span class="locked-tag">Main</span></div>
+              <div class="user-meta">${d.main.title || 'Main force channel'}</div>
+            </div>
+          </div>
+          <div class="flex" style="margin-top:10px;">
+            <button class="btn-blue btn-sm" onclick="openForceEditModal(${d.main.id}, '${d.main.username}', '${safeTitle}', 1)">✏️ Edit Link</button>
+          </div>
+          <p class="hint">You can change the link and title of the main force channel, but it cannot be deleted.</p>
+        </div>
+      `;
+    } else {
+      mainCard.innerHTML = '';
+    }
+
     if (!d.extras || !d.extras.length) {
       list.innerHTML = '<p style="text-align:center;color:#94a3b8;">No extra force channels yet.</p>';
       return;
     }
-    list.innerHTML = d.extras.map(ch => `
-      <div class="card">
-        <div class="user-card-top">
-          <div>
-            <div class="user-name">📢 ${ch.username}</div>
-            <div class="user-meta">${ch.title || 'Force Channel'}</div>
+    list.innerHTML = d.extras.map(ch => {
+      const safeTitle = (ch.title || '').replace(/'/g, "\\'");
+      return `
+        <div class="card">
+          <div class="user-card-top">
+            <div>
+              <div class="user-name">📢 ${ch.username}</div>
+              <div class="user-meta">${ch.title || 'Force Channel'}</div>
+            </div>
           </div>
-          <button class="btn-red btn-sm" onclick="removeForceChannel(${ch.id}, '${ch.username}')">Remove</button>
+          <div class="flex" style="margin-top:10px;">
+            <button class="btn-blue btn-sm" onclick="openForceEditModal(${ch.id}, '${ch.username}', '${safeTitle}', 0)">✏️ Edit</button>
+            <button class="btn-red btn-sm" onclick="removeForceChannel(${ch.id}, '${ch.username}')">🗑 Remove</button>
+          </div>
         </div>
-      </div>
-    `).join('');
+      `;
+    }).join('');
   } catch(e) { list.innerHTML = 'Error: ' + e.message; }
 }
 
@@ -503,6 +545,67 @@ async function addForceChannel() {
     fb.textContent = '❌ ' + e.message;
     fb.className = 'feedback err';
     fb.classList.remove('hidden');
+  }
+}
+
+function openForceEditModal(id, username, title, isMain) {
+  document.getElementById('force-edit-id').value = id;
+  document.getElementById('force-edit-ismain').value = isMain ? '1' : '0';
+  document.getElementById('force-edit-username').value = username;
+  document.getElementById('force-edit-title').value = title;
+  document.getElementById('force-edit-feedback').classList.add('hidden');
+
+  const hint = document.getElementById('force-edit-hint');
+  if (isMain) {
+    hint.textContent = '⚠️ Make sure @dragon_promotion_bot is an admin in the new channel before you save.';
+  } else {
+    hint.textContent = '';
+  }
+
+  document.getElementById('force-modal').classList.remove('hidden');
+}
+
+function closeForceModal() {
+  document.getElementById('force-modal').classList.add('hidden');
+}
+
+function closeForceModalOnBackdrop(ev) {
+  if (ev.target.id === 'force-modal') closeForceModal();
+}
+
+async function submitForceEdit() {
+  const id = Number(document.getElementById('force-edit-id').value);
+  const username = document.getElementById('force-edit-username').value.trim();
+  const title = document.getElementById('force-edit-title').value.trim();
+  const fb = document.getElementById('force-edit-feedback');
+  const btn = document.getElementById('force-edit-submit');
+
+  if (!username) {
+    fb.textContent = 'Enter a channel username or link.';
+    fb.className = 'feedback err';
+    fb.classList.remove('hidden');
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = '⏳ Saving...';
+
+  try {
+    await api('/admin-api/force-channels/edit', { id, username, title });
+    fb.textContent = '✅ Force channel updated.';
+    fb.className = 'feedback ok';
+    fb.classList.remove('hidden');
+    setTimeout(() => {
+      closeForceModal();
+      loadForceChannels();
+    }, 800);
+  } catch(e) {
+    fb.textContent = '❌ ' + e.message;
+    fb.className = 'feedback err';
+    fb.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '💾 Save Changes';
   }
 }
 
