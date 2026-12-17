@@ -9,7 +9,7 @@ import {
   promptReport, receiveReportReason 
 } from "./verify.js";
 
-const CHANNEL = "@DRAGONMarketplace"; // fallback only
+const CHANNEL = "@DRAGONMarketplace";
 const SUPPORT = "https://t.me/dragon_supports_bot";
 const OWNER_ID = "8323896060";
 
@@ -62,8 +62,8 @@ async function telegram(env, method, data) {
   return result;
 }
 
-async function sendMessage(env, chatId, text, keyboard = null) {
-  const data = { chat_id: chatId, text, parse_mode: "HTML" };
+async function sendMessage(env, chatId, text, keyboard = null, extra = {}) {
+  const data = { chat_id: chatId, text, parse_mode: "HTML", ...extra };
   if (keyboard) data.reply_markup = keyboard;
   return telegram(env, "sendMessage", data);
 }
@@ -125,14 +125,11 @@ function cancelKeyboard() {
   return { inline_keyboard: [[{ text: "✖️ Cancel", callback_data: "promo_cancel" }]] };
 }
 
-// ---------- FORCE CHANNELS (dynamic main + extras) ----------
+// ---------- FORCE CHANNELS ----------
 async function getMainForceChannel(env) {
   try {
     const row = await env.DB.prepare(`SELECT username, title FROM force_channels WHERE is_main = 1 LIMIT 1`).first();
-    return {
-      username: row?.username || CHANNEL,
-      title: row?.title || "Official Channel"
-    };
+    return { username: row?.username || CHANNEL, title: row?.title || "Official Channel" };
   } catch {
     return { username: CHANNEL, title: "Official Channel" };
   }
@@ -270,7 +267,7 @@ async function getBalance(env, userId) {
   return env.DB.prepare(`SELECT available, reserved FROM balances WHERE telegram_id = ?`).bind(String(userId)).first();
 }
 
-// ---------- VIEWS LOGIC ----------
+// ---------- VIEWS LOGIC (Real forward OR native link preview, NO copyMessage) ----------
 const VIEW_WAIT_SEC = 10;
 
 async function liveViewTasks(env) {
@@ -362,7 +359,7 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
     if (!open.length) return sendMessage(env, chatId, "No view tasks available right now.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "earn_back" }]] });
 
     const buttons = open.map(v => [{ text: `+${v.reward} · ${v.title}`, callback_data: `view_start_${v.id}` }]);
-    return sendMessage(env, chatId, "👁 <b>Views</b>\n\nSelect a task below. The bot will forward the post to you — scroll it up and down and wait <b>10 seconds</b> to earn.", { inline_keyboard: [...buttons, [{ text: "⬅️ Back", callback_data: "earn_back" }]] });
+    return sendMessage(env, chatId, "👁 <b>Views</b>\n\nTap a task below. The post will be shown in the chat and you must wait <b>10 seconds</b>.", { inline_keyboard: [...buttons, [{ text: "⬅️ Back", callback_data: "earn_back" }]] });
   }
 
   if (data.startsWith("view_start_")) {
@@ -377,37 +374,33 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
     if (!reserve || reserve.spent + task.reward > reserve.reserved) return sendMessage(env, chatId, "This campaign has no funds left.");
     if (String(reserve.advertiser_id) === uid) return sendMessage(env, chatId, "You cannot complete your own campaign.");
 
-    let forwarded = false;
+    const fromChat = chatIdFromUsername(task.chat_username);
+    const openUrl = task.chat_username.startsWith("c/")
+      ? `https://t.me/c/${task.chat_username.slice(2)}/${task.message_id}`
+      : `https://t.me/${task.chat_username}/${task.message_id}`;
+
+    let shown = false;
     if (task.message_id) {
-      const fromChat = chatIdFromUsername(task.chat_username);
       const fwd = await telegram(env, "forwardMessage", {
         chat_id: chatId,
         from_chat_id: fromChat,
         message_id: Number(task.message_id)
       });
-      forwarded = !!fwd.ok;
+      if (fwd.ok) {
+        shown = true;
+      } else {
+        console.log("VIEW FORWARD BLOCKED", fromChat, task.message_id, JSON.stringify(fwd));
+        // NO copyMessage. Send the post link so Telegram renders the native channel post preview card.
+        const preview = await sendMessage(env, chatId, openUrl, null, { disable_web_page_preview: false });
+        shown = !!preview.ok;
+      }
+    }
+
+    if (!shown) {
+      return sendMessage(env, chatId, "❌ Could not load the post. Please try again later.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "earn_views" }]] });
     }
 
     await env.DB.prepare(`INSERT OR REPLACE INTO view_attempts (telegram_id, task_id, started_at) VALUES (?, ?, strftime('%s','now'))`).bind(uid, taskId).run();
-
-    const openUrl = task.chat_username.startsWith("c/")
-      ? `https://t.me/c/${task.chat_username.slice(2)}/${task.message_id}`
-      : `https://t.me/${task.chat_username}/${task.message_id}`;
-
-    const buttons = forwarded
-      ? null
-      : { inline_keyboard: [
-          [{ text: "📖 Open Post", url: openUrl }],
-          [{ text: "⬅️ Back", callback_data: "earn_views" }]
-        ] };
-
-    await sendMessage(env, chatId,
-      `👁 <b>${esc(task.title)}</b>\n\n` +
-      (forwarded
-        ? "📨 The post is forwarded above. <b>Scroll it up and down</b> and wait <b>10 seconds</b>. Your reward will be sent automatically."
-        : "Open the post below, scroll it up and down, and wait <b>10 seconds</b>. Your reward will be sent automatically."),
-      buttons
-    );
 
     ctx.waitUntil((async () => {
       await new Promise(r => setTimeout(r, VIEW_WAIT_SEC * 1000));
