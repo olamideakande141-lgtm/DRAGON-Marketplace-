@@ -51,6 +51,51 @@ function chatIdFromUsername(u) {
   return "@" + u;
 }
 
+function extractForwardedPost(message) {
+  if (message.forward_origin) {
+    const o = message.forward_origin;
+    if (o.type === "channel" && o.chat) {
+      return {
+        chat_id: o.chat.id,
+        username: o.chat.username || null,
+        message_id: o.message_id
+      };
+    }
+    if (o.type === "chat" && o.sender_chat) {
+      return {
+        chat_id: o.sender_chat.id,
+        username: o.sender_chat.username || null,
+        message_id: o.message_id
+      };
+    }
+  }
+  if (message.forward_from_chat && message.forward_from_message_id) {
+    return {
+      chat_id: message.forward_from_chat.id,
+      username: message.forward_from_chat.username || null,
+      message_id: message.forward_from_message_id
+    };
+  }
+  return null;
+}
+
+function destinationFromForward(fwd) {
+  if (fwd.username) {
+    return {
+      destination: `https://t.me/${fwd.username}/${fwd.message_id}`,
+      chat_username: fwd.username,
+      post_id: String(fwd.message_id)
+    };
+  }
+  const idStr = String(fwd.chat_id);
+  const shortId = idStr.replace(/^-100/, "");
+  return {
+    destination: `https://t.me/c/${shortId}/${fwd.message_id}`,
+    chat_username: `c/${shortId}`,
+    post_id: String(fwd.message_id)
+  };
+}
+
 async function telegram(env, method, data) {
   const response = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
     method: "POST",
@@ -267,8 +312,8 @@ async function getBalance(env, userId) {
   return env.DB.prepare(`SELECT available, reserved FROM balances WHERE telegram_id = ?`).bind(String(userId)).first();
 }
 
-// ---------- VIEWS LOGIC (Real forward OR native link preview, NO copyMessage) ----------
-const VIEW_WAIT_SEC = 10;
+// ---------- VIEWS LOGIC (12s silent wait, advertiser-forwarded post) ----------
+const VIEW_WAIT_SEC = 12;
 
 async function liveViewTasks(env) {
   const rows = await env.DB.prepare(`
@@ -359,12 +404,16 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
     if (!open.length) return sendMessage(env, chatId, "No view tasks available right now.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "earn_back" }]] });
 
     const buttons = open.map(v => [{ text: `+${v.reward} · ${v.title}`, callback_data: `view_start_${v.id}` }]);
-    return sendMessage(env, chatId, "👁 <b>Views</b>\n\nTap a task below. The post will be shown in the chat and you must wait <b>10 seconds</b>.", { inline_keyboard: [...buttons, [{ text: "⬅️ Back", callback_data: "earn_back" }]] });
+    return sendMessage(env, chatId, "👁 <b>Views</b>\n\nTap a task below.", { inline_keyboard: [...buttons, [{ text: "⬅️ Back", callback_data: "earn_back" }]] });
   }
 
   if (data.startsWith("view_start_")) {
     const taskId = Number(data.replace("view_start_", ""));
-    const task = await env.DB.prepare(`SELECT id, title, chat_username, reward, message_id, campaign_id FROM tasks WHERE id = ? AND kind = 'view' AND status = 'active'`).bind(taskId).first();
+    const task = await env.DB.prepare(`
+      SELECT t.id, t.title, t.chat_username, t.reward, t.message_id, t.campaign_id, t.adv_msg_id, c.advertiser_id
+      FROM tasks t JOIN campaigns c ON c.id = t.campaign_id
+      WHERE t.id = ? AND t.kind = 'view' AND t.status = 'active'
+    `).bind(taskId).first();
     if (!task) return sendMessage(env, chatId, "❌ Task unavailable.");
 
     const claimed = await env.DB.prepare(`SELECT 1 FROM view_claims WHERE telegram_id = ? AND task_id = ?`).bind(uid, taskId).first();
@@ -374,26 +423,39 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
     if (!reserve || reserve.spent + task.reward > reserve.reserved) return sendMessage(env, chatId, "This campaign has no funds left.");
     if (String(reserve.advertiser_id) === uid) return sendMessage(env, chatId, "You cannot complete your own campaign.");
 
-    const fromChat = chatIdFromUsername(task.chat_username);
     const openUrl = task.chat_username.startsWith("c/")
       ? `https://t.me/c/${task.chat_username.slice(2)}/${task.message_id}`
       : `https://t.me/${task.chat_username}/${task.message_id}`;
 
     let shown = false;
-    if (task.message_id) {
+
+    // 1) Try forward from original source channel/group
+    if (task.message_id && task.chat_username) {
+      const fromChat = chatIdFromUsername(task.chat_username);
       const fwd = await telegram(env, "forwardMessage", {
         chat_id: chatId,
         from_chat_id: fromChat,
         message_id: Number(task.message_id)
       });
-      if (fwd.ok) {
-        shown = true;
-      } else {
-        console.log("VIEW FORWARD BLOCKED", fromChat, task.message_id, JSON.stringify(fwd));
-        // NO copyMessage. Send the post link so Telegram renders the native channel post preview card.
-        const preview = await sendMessage(env, chatId, openUrl, null, { disable_web_page_preview: false });
-        shown = !!preview.ok;
-      }
+      if (fwd.ok) shown = true;
+      else console.log("VIEW FORWARD SOURCE FAILED", JSON.stringify(fwd));
+    }
+
+    // 2) Try forwarding the advertiser's forwarded message (if stored)
+    if (!shown && task.adv_msg_id && task.advertiser_id) {
+      const fwd2 = await telegram(env, "forwardMessage", {
+        chat_id: chatId,
+        from_chat_id: String(task.advertiser_id),
+        message_id: Number(task.adv_msg_id)
+      });
+      if (fwd2.ok) shown = true;
+      else console.log("VIEW FORWARD ADV FAILED", JSON.stringify(fwd2));
+    }
+
+    // 3) Fallback: send link preview
+    if (!shown) {
+      const prev = await sendMessage(env, chatId, openUrl, null, { disable_web_page_preview: false });
+      if (prev.ok) shown = true;
     }
 
     if (!shown) {
@@ -402,6 +464,7 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
 
     await env.DB.prepare(`INSERT OR REPLACE INTO view_attempts (telegram_id, task_id, started_at) VALUES (?, ?, strftime('%s','now'))`).bind(uid, taskId).run();
 
+    // Silent 12 seconds, then credit and show Next button
     ctx.waitUntil((async () => {
       await new Promise(r => setTimeout(r, VIEW_WAIT_SEC * 1000));
       try { await creditViewTask(env, chatId, user, taskId); } catch (e) { console.log("VIEW AUTO-CREDIT ERROR", String(e)); }
@@ -789,9 +852,17 @@ async function startCampaign(env, chatId, user) {
 }
 
 async function askDestination(env, chatId, campaignType) {
-  if (campaignType === "reactions" || campaignType === "views") {
+  if (campaignType === "views") {
     return sendMessage(env, chatId,
-      `🔗 <b>Post Promotion</b> — Step 2 of 6\n\n` +
+      `👁 <b>Post Views</b> — Step 2 of 6\n\n` +
+      `📨 <b>Forward the post</b> from your channel or group to this bot.\n\n` +
+      `You can also send the post link directly (e.g. <code>t.me/yourchannel/42</code>).`,
+      cancelKeyboard()
+    );
+  }
+  if (campaignType === "reactions") {
+    return sendMessage(env, chatId,
+      `❤️ <b>Reactions</b> — Step 2 of 6\n\n` +
       `Send the post link (e.g. <code>t.me/yourchannel/42</code>).\n\n` +
       `🔐 <b>Required Setup:</b>\n` +
       `1️⃣ Open your channel → tap <b>Channel Name</b>\n` +
@@ -907,7 +978,7 @@ async function createCampaign(env, chatId, user) {
   const total = Number(d.quantity) * info.unit;
   if (!Number.isInteger(total) || total <= 0) return sendMessage(env, chatId, "❌ Invalid quantity. Start again.", promoKeyboard());
 
-  let username = null, postId = null;
+  let username = null, postId = null, advMsgId = null;
   const isReaction = d.campaign_type === "reactions";
   const isView = d.campaign_type === "views";
   const isProofKind = d.campaign_type === "bot" || d.campaign_type === "miniapp";
@@ -916,6 +987,12 @@ async function createCampaign(env, chatId, user) {
     const parsed = parsePostDestination(d.destination);
     if (!parsed) return sendMessage(env, chatId, "❌ Invalid post link.", promoKeyboard());
     username = parsed.chat_username; postId = parsed.post_id;
+    if (isView) {
+      try {
+        const meta = JSON.parse(d.proofs || "{}");
+        advMsgId = meta.adv_msg_id || null;
+      } catch {}
+    }
   } else {
     username = usernameFromDestination(d.destination);
   }
@@ -952,9 +1029,9 @@ async function createCampaign(env, chatId, user) {
     else { taskTitle = "Join @" + username; taskKind = "join"; }
 
     const taskResult = await env.DB.prepare(`
-      INSERT INTO tasks (title, chat_username, reward, status, kind, campaign_id, message_id, created_at)
-      VALUES (?, ?, ?, 'active', ?, ?, ?, CURRENT_TIMESTAMP)
-    `).bind(taskTitle, username, info.unit, taskKind, campaignId, postId ? Number(postId) : null).run();
+      INSERT INTO tasks (title, chat_username, reward, status, kind, campaign_id, message_id, adv_msg_id, created_at)
+      VALUES (?, ?, ?, 'active', ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    `).bind(taskTitle, username, info.unit, taskKind, campaignId, postId ? Number(postId) : null, advMsgId).run();
 
     taskId = taskResult.meta.last_row_id;
 
@@ -1152,15 +1229,18 @@ async function handleDraftText(env, chatId, user, draft, text) {
 
   if (draft.step === "destination") {
     const normalized = validateDestination(draft.campaign_type, text);
-    if (!normalized) return sendMessage(env, chatId, "❌ Invalid link. Please send a valid Telegram link.", cancelKeyboard());
+    if (!normalized) return sendMessage(env, chatId, "❌ Invalid link. Please forward the post or send a valid Telegram link.", cancelKeyboard());
 
-    if (draft.campaign_type === "reactions" || draft.campaign_type === "views") {
+    if (draft.campaign_type === "reactions") {
       const parsed = parsePostDestination(normalized);
       if (!parsed) return sendMessage(env, chatId, "❌ Send a post link like <code>t.me/yourchannel/42</code>", cancelKeyboard());
       if (!(await botIsAdminIn(env, normalized))) return sendMessage(env, chatId,
         `⚠️ <b>Admin Access Required</b>\n\nI couldn't verify administrator permissions for <b>@dragon_promotion_bot</b>.\n\nPlease add the bot as an administrator, then send the link again.`,
         cancelKeyboard()
       );
+    } else if (draft.campaign_type === "views") {
+      const parsed = parsePostDestination(normalized);
+      if (!parsed) return sendMessage(env, chatId, "❌ Forward the post or send a valid link like <code>t.me/yourchannel/42</code>", cancelKeyboard());
     } else if (draft.campaign_type !== "bot" && draft.campaign_type !== "miniapp") {
       if (!(await botIsAdminIn(env, normalized))) {
         const place = "channel or group";
@@ -1320,6 +1400,27 @@ async function handleMessage(env, message) {
 
   if (String(user.id) === OWNER_ID) {
     if (await handleAdminMessage(env, message)) return;
+  }
+
+  // Advertiser forwarding a post for View campaign setup
+  const fwd = extractForwardedPost(message);
+  if (fwd) {
+    const draft = await getDraft(env, user.id);
+    if (draft && draft.step === "destination" && draft.campaign_type === "views") {
+      const destInfo = destinationFromForward(fwd);
+      const meta = JSON.stringify({
+        adv_msg_id: message.message_id,
+        source_chat_id: fwd.chat_id,
+        source_msg_id: fwd.message_id
+      });
+      await saveDraft(env, user.id, {
+        ...draft,
+        step: "description",
+        destination: destInfo.destination,
+        proofs: meta
+      });
+      return askDescription(env, chatId);
+    }
   }
 
   if (message.photo && message.photo.length) {
