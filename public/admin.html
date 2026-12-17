@@ -69,6 +69,8 @@
   .hint { font-size: 12px; color: #94a3b8; margin-top: 6px; }
   .bulk-buttons { display: grid; grid-template-columns: 1fr; gap: 8px; }
   .bulk-buttons button { width: 100%; }
+  .file-input { display: block; width: 100%; margin-bottom: 10px; color: var(--muted); }
+  .photo-preview { font-size: 13px; min-height: 18px; margin-bottom: 8px; }
 </style>
 </head>
 <body>
@@ -147,13 +149,26 @@
 
 <div id="tab-broadcast" class="hidden">
   <h3 style="font-size:16px;">Broadcast Message</h3>
-  <select id="bc-target">
-    <option value="users">To All Bot Users</option>
-    <option value="chats">To All Channels / Groups</option>
-  </select>
-  <input type="text" id="bc-photo" placeholder="Image URL (optional)">
-  <textarea id="bc-text" rows="5" placeholder="Enter message or caption (supports HTML)..."></textarea>
-  <button class="btn-blue" onclick="sendBroadcast()">Send Broadcast</button>
+  <div class="card">
+    <label class="field-label">Target</label>
+    <select id="bc-target">
+      <option value="users">To All Bot Users</option>
+      <option value="chats">To All Channels / Groups</option>
+    </select>
+
+    <label class="field-label">Upload Image from Gallery</label>
+    <input type="file" id="bc-photo-file" class="file-input" accept="image/*" onchange="uploadBroadcastPhoto(event)">
+    <input type="hidden" id="bc-photo-id">
+    <div id="bc-photo-preview" class="photo-preview"></div>
+
+    <label class="field-label">Or paste Image URL (optional)</label>
+    <input type="text" id="bc-photo" placeholder="https://.../image.jpg">
+
+    <label class="field-label">Message / Caption</label>
+    <textarea id="bc-text" rows="5" placeholder="Enter message or caption (supports HTML)..."></textarea>
+
+    <button class="btn-blue" onclick="sendBroadcast()">🚀 Send Broadcast</button>
+  </div>
 </div>
 
 <div id="user-modal" class="modal-backdrop hidden" onclick="closeModalOnBackdrop(event)">
@@ -638,16 +653,54 @@ async function removeForceChannel(id, username) {
   }
 }
 
+// ---------- BROADCAST PHOTO UPLOAD ----------
+async function uploadBroadcastPhoto(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+
+  const preview = document.getElementById('bc-photo-preview');
+  preview.textContent = '⏳ Uploading image...';
+
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const dataUrl = String(reader.result || "");
+      const base64 = dataUrl.split(",")[1] || "";
+      const mime = file.type || "image/jpeg";
+
+      const res = await api('/admin-api/broadcast/upload-photo', { file_base64: base64, mime });
+      document.getElementById('bc-photo-id').value = res.file_id;
+      preview.innerHTML = `✅ Image uploaded! <span style="color:#34d399;">Ready to send as caption.</span>`;
+
+      // Clear URL field so file_id takes priority
+      document.getElementById('bc-photo').value = '';
+    } catch(e) {
+      document.getElementById('bc-photo-id').value = '';
+      preview.textContent = '❌ Upload failed: ' + e.message;
+    }
+  };
+  reader.onerror = () => {
+    preview.textContent = '❌ Could not read the image.';
+  };
+  reader.readAsDataURL(file);
+}
+
 async function sendBroadcast() {
   const target = document.getElementById('bc-target').value;
   const photo_url = document.getElementById('bc-photo').value.trim();
+  const photo_id = document.getElementById('bc-photo-id').value.trim();
   const text = document.getElementById('bc-text').value.trim();
-  if (!text && !photo_url) return alert("Enter text or an image URL.");
+
+  if (!text && !photo_url && !photo_id) return alert("Enter text or select an image.");
   if (!confirm(`Send this broadcast to ${target === 'users' ? 'ALL USERS' : 'ALL CHANNELS/GROUPS'}?`)) return;
+
   try {
-    const res = await api('/admin-api/broadcast', { target, text, photo_url });
+    const res = await api('/admin-api/broadcast', { target, text, photo_url, photo_id });
     alert(`Broadcast sent to ${res.sent} targets!`);
     document.getElementById('bc-photo').value = '';
+    document.getElementById('bc-photo-id').value = '';
+    document.getElementById('bc-photo-file').value = '';
+    document.getElementById('bc-photo-preview').textContent = '';
     document.getElementById('bc-text').value = '';
   } catch(e) { alert(e.message); }
 }
