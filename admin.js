@@ -33,20 +33,25 @@ async function tgCall(env, method, data) {
   });
   return response.json();
 }
+
 function send(env, chatId, text, keyboard = null) {
   const data = { chat_id: chatId, text, parse_mode: "HTML" };
   if (keyboard) data.reply_markup = keyboard;
   return tgCall(env, "sendMessage", data);
 }
+
 async function requireOwner(request, env) {
   const initData = request.headers.get("X-Telegram-Init-Data");
   const user = await verifyWebApp(initData, env.BOT_TOKEN);
   if (!user?.id || String(user.id) !== OWNER_ID) return { response: Response.json({ error: "Forbidden" }, { status: 403 }) };
   return { user };
 }
+
 async function writeAudit(env, adminId, action, target, previous, next, reason) {
-  await env.DB.prepare(`INSERT INTO admin_audit_logs (admin_id, action, target, previous_value, new_value, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`).bind(String(adminId), action, String(target), String(previous ?? ""), String(next ?? ""), reason).run();
+  await env.DB.prepare(`INSERT INTO admin_audit_logs (admin_id, action, target, previous_value, new_value, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`)
+    .bind(String(adminId), action, String(target), String(previous ?? ""), String(next ?? ""), reason).run();
 }
+
 async function scalar(env, sql) {
   try { const row = await env.DB.prepare(sql).first(); return row ? Object.values(row)[0] || 0 : 0; } catch { return 0; }
 }
@@ -54,13 +59,18 @@ async function scalar(env, sql) {
 async function approveSubmission(env, submissionId, { adminChatId = null } = {}) {
   const row = await env.DB.prepare(`SELECT s.id, s.task_id, s.telegram_id, s.status, t.reward, t.title, t.campaign_id, c.status AS campaign_status, c.advertiser_id FROM task_submissions s JOIN tasks t ON t.id = s.task_id JOIN campaigns c ON c.id = t.campaign_id WHERE s.id = ?`).bind(submissionId).first();
   if (!row || row.status !== "pending") return { ok: false };
-  if (row.campaign_status !== "active") { await env.DB.prepare(`UPDATE task_submissions SET status = 'rejected', admin_note = 'Campaign inactive', reviewed_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(submissionId).run(); return { ok: false }; }
+  if (row.campaign_status !== "active") {
+    await env.DB.prepare(`UPDATE task_submissions SET status = 'rejected', admin_note = 'Campaign inactive', reviewed_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(submissionId).run();
+    return { ok: false };
+  }
   const claim = await env.DB.prepare(`UPDATE task_submissions SET status = 'credited', reviewed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'`).bind(submissionId).run();
   if (!claim.meta || claim.meta.changes !== 1) return { ok: false };
-  const uid = String(row.telegram_id);
-  const reward = Number(row.reward);
+  const uid = String(row.telegram_id); const reward = Number(row.reward);
   const spend = await env.DB.prepare(`UPDATE campaign_reserves SET spent = spent + ? WHERE campaign_id = ? AND status = 'active' AND spent + ? <= reserved`).bind(reward, row.campaign_id, reward).run();
-  if (!spend.meta || spend.meta.changes !== 1) { await env.DB.prepare(`UPDATE task_submissions SET status = 'rejected', admin_note = 'Campaign funds exhausted', reviewed_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(submissionId).run(); return { ok: false }; }
+  if (!spend.meta || spend.meta.changes !== 1) {
+    await env.DB.prepare(`UPDATE task_submissions SET status = 'rejected', admin_note = 'Campaign funds exhausted', reviewed_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(submissionId).run();
+    return { ok: false };
+  }
   const after = await env.DB.prepare(`SELECT reserved, spent FROM campaign_reserves WHERE campaign_id = ?`).bind(row.campaign_id).first();
   const finished = after && after.spent >= after.reserved;
   const steps = [
@@ -70,7 +80,11 @@ async function approveSubmission(env, submissionId, { adminChatId = null } = {})
     env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(uid, reward, "Task reward: " + row.title),
     env.DB.prepare(`UPDATE referrals SET reward_status = 'qualified', qualified_at = CURRENT_TIMESTAMP WHERE referred_id = ? AND reward_status = 'pending'`).bind(uid)
   ];
-  if (finished) steps.push(env.DB.prepare(`UPDATE campaign_reserves SET status = 'completed' WHERE campaign_id = ?`).bind(row.campaign_id), env.DB.prepare(`UPDATE campaigns SET status = 'completed' WHERE id = ?`).bind(row.campaign_id), env.DB.prepare(`UPDATE tasks SET status = 'completed' WHERE campaign_id = ?`).bind(row.campaign_id));
+  if (finished) steps.push(
+    env.DB.prepare(`UPDATE campaign_reserves SET status = 'completed' WHERE campaign_id = ?`).bind(row.campaign_id),
+    env.DB.prepare(`UPDATE campaigns SET status = 'completed' WHERE id = ?`).bind(row.campaign_id),
+    env.DB.prepare(`UPDATE tasks SET status = 'completed' WHERE campaign_id = ?`).bind(row.campaign_id)
+  );
   await env.DB.batch(steps);
   await send(env, uid, `✅ Your proof for task #${row.task_id} was approved.\n+${reward.toLocaleString()} DRAGON credited.`);
   if (adminChatId) await send(env, adminChatId, `✅ Submission #${submissionId} approved.`);
@@ -100,9 +114,10 @@ async function pauseTaskFromReport(env, chatId, reportId) {
     env.DB.prepare(`UPDATE campaigns SET status = 'paused' WHERE id = ? AND status = 'active'`).bind(report.campaign_id),
     env.DB.prepare(`UPDATE task_reports SET status = 'resolved' WHERE id = ?`).bind(report.id)
   ]);
-  if (report.advertiser_id) await send(env, String(report.advertiser_id), `⚠️ Your campaign #${report.campaign_id} has been paused for a compliance review.`);
+  if (report.advertiser_id) await send(env, String(report.advertiser_id), `⚠️ Your campaign #${report.campaign_id} has been paused.`);
   if (chatId) await send(env, chatId, `🚫 Task #${report.task_id} and campaign #${report.campaign_id} paused.`);
 }
+
 async function dismissReport(env, chatId, reportId) {
   await env.DB.prepare(`UPDATE task_reports SET status = 'resolved' WHERE id = ? AND status = 'open'`).bind(reportId).run();
   if (chatId) await send(env, chatId, `🗑 Report #${reportId} dismissed.`);
@@ -125,7 +140,7 @@ export async function handleAdminMessage(env, message) {
   const rejectDraft = await env.DB.prepare(`SELECT submission_id FROM admin_reject_drafts WHERE telegram_id = ?`).bind(OWNER_ID).first();
   if (rejectDraft) {
     await env.DB.prepare(`DELETE FROM admin_reject_drafts WHERE telegram_id = ?`).bind(OWNER_ID).run();
-    if (text.length < 3) { await send(env, chatId, "❌ Reason too short. Submission left pending."); return true; }
+    if (text.length < 3) { await send(env, chatId, "❌ Reason too short."); return true; }
     await rejectSubmission(env, rejectDraft.submission_id, text, { adminChatId: chatId });
     return true;
   }
@@ -160,7 +175,6 @@ export async function handleAdminApi(request, env) {
       if (!fileId) return bad("Missing file_id");
       return await proxyTelegramFile(env, fileId);
     }
-
     if (path === "/admin-api/overview" && request.method === "GET") {
       return Response.json({
         totalUsers: await scalar(env, "SELECT COUNT(*) FROM users"),
@@ -172,7 +186,6 @@ export async function handleAdminApi(request, env) {
         openTickets: await scalar(env, "SELECT COUNT(*) FROM support_tickets WHERE status = 'open'")
       });
     }
-
     if (path === "/admin-api/users" && request.method === "GET") {
       const q = (url.searchParams.get("q") || "").trim().replace(/^@/, "");
       const rows = await env.DB.prepare(`SELECT u.telegram_id, u.username, u.first_name, u.joined_at, u.status, u.new_user_credited, COALESCE(b.available, 0) AS available FROM users u LEFT JOIN balances b ON b.telegram_id = u.telegram_id WHERE u.telegram_id LIKE ? OR u.username LIKE ? OR u.first_name LIKE ? ORDER BY u.joined_at DESC LIMIT 1000`).bind(`%${q}%`, `%${q}%`, `%${q}%`).all();
@@ -191,17 +204,17 @@ export async function handleAdminApi(request, env) {
       const reason = String(body.reason || "").trim();
       const next = body.action === "reactivate" ? "active" : body.action === "suspend" ? "suspended" : null;
       if (!id || !next) return bad("Invalid request.");
-      if (reason.length < 3) return bad("Reason must be at least 3 characters.");
-      if (id === OWNER_ID) return bad("The owner account cannot be suspended.");
+      if (reason.length < 3) return bad("Reason too short.");
+      if (id === OWNER_ID) return bad("Owner cannot be suspended.");
       const current = await env.DB.prepare(`SELECT status FROM users WHERE telegram_id = ?`).bind(id).first();
       if (!current) return Response.json({ error: "User not found" }, { status: 404 });
       await env.DB.prepare(`UPDATE users SET status = ? WHERE telegram_id = ?`).bind(next, id).run();
       if (next === "active") {
         await env.DB.prepare(`UPDATE users SET earn_block_until = 0 WHERE telegram_id = ?`).bind(id).run();
         await env.DB.prepare(`UPDATE membership_watch SET status = 'pardoned' WHERE telegram_id = ? AND status = 'failed'`).bind(id).run();
-        await send(env, id, "✅ Your account has been reactivated by support. You can now earn again.");
-      } else if (next === "suspended") {
-        await send(env, id, `🚫 Your account has been suspended.\n\n<b>Reason:</b> ${esc(reason)}\n\nContact support if you believe this is a mistake.`);
+        await send(env, id, "✅ Your account has been reactivated by support.");
+      } else {
+        await send(env, id, `🚫 Your account has been suspended.\n\n<b>Reason:</b> ${esc(reason)}`);
       }
       await writeAudit(env, adminId, body.action, id, current.status, next, reason);
       return Response.json({ ok: true, status: next });
@@ -216,16 +229,15 @@ export async function handleAdminApi(request, env) {
       const delta = direction === "debit" ? -amount : amount;
       const before = await env.DB.prepare(`SELECT available FROM balances WHERE telegram_id = ?`).bind(id).first();
       const prev = Number(before?.available || 0);
-      if (prev + delta < 0) return bad("Debit would make balance negative.");
+      if (prev + delta < 0) return bad("Would make balance negative.");
       await env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(id).run();
       await env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(delta, id).run();
       await env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(id, delta, `Admin ${direction}: ${reason}`).run();
       const newBalance = prev + delta;
-      if (direction === "credit") await send(env, id, `💰 <b>Balance Credited!</b>\n\nAn admin has added <b>${amount.toLocaleString()} DRAGON</b> to your balance.\n\n<b>Reason:</b> ${esc(reason)}\n<b>New Balance:</b> ${newBalance.toLocaleString()} DRAGON`);
-      else await send(env, id, `⚠️ <b>Balance Adjusted</b>\n\nAn admin has deducted <b>${amount.toLocaleString()} DRAGON</b> from your balance.\n\n<b>Reason:</b> ${esc(reason)}\n<b>New Balance:</b> ${newBalance.toLocaleString()} DRAGON`);
+      if (direction === "credit") await send(env, id, `💰 <b>Balance Credited!</b>\n\nAdded <b>${amount.toLocaleString()} DRAGON</b>.\n\n<b>Reason:</b> ${esc(reason)}\n<b>New Balance:</b> ${newBalance.toLocaleString()} DRAGON`);
+      else await send(env, id, `⚠️ <b>Balance Adjusted</b>\n\nDeducted <b>${amount.toLocaleString()} DRAGON</b>.\n\n<b>Reason:</b> ${esc(reason)}\n<b>New Balance:</b> ${newBalance.toLocaleString()} DRAGON`);
       return Response.json({ ok: true, newBalance });
     }
-
     if (path === "/admin-api/submissions" && request.method === "GET") {
       const status = url.searchParams.get("status") || "pending";
       const rows = await env.DB.prepare(`SELECT s.id, s.task_id, s.telegram_id, s.status, t.title, t.reward FROM task_submissions s JOIN tasks t ON t.id = s.task_id WHERE s.status = ? ORDER BY s.id DESC LIMIT 50`).bind(status).all();
@@ -233,14 +245,12 @@ export async function handleAdminApi(request, env) {
     }
     if (path === "/admin-api/submissions/approve" && request.method === "POST") { const { id } = await request.json(); await approveSubmission(env, Number(id)); return Response.json({ ok: true }); }
     if (path === "/admin-api/submissions/reject" && request.method === "POST") { const { id, reason } = await request.json(); await rejectSubmission(env, Number(id), String(reason)); return Response.json({ ok: true }); }
-
     if (path === "/admin-api/reports" && request.method === "GET") {
       const rows = await env.DB.prepare(`SELECT r.id, r.task_id, r.reporter_id, r.reason, t.title FROM task_reports r JOIN tasks t ON t.id = r.task_id WHERE r.status = 'open' ORDER BY r.id DESC`).all();
       return Response.json({ results: rows.results || [] });
     }
     if (path === "/admin-api/reports/pause" && request.method === "POST") { const { id } = await request.json(); await pauseTaskFromReport(env, null, Number(id)); return Response.json({ ok: true }); }
     if (path === "/admin-api/reports/dismiss" && request.method === "POST") { const { id } = await request.json(); await dismissReport(env, null, Number(id)); return Response.json({ ok: true }); }
-
     if (path === "/admin-api/broadcast/upload-photo" && request.method === "POST") {
       const body = await request.json();
       const base64 = String(body.file_base64 || "");
@@ -254,13 +264,12 @@ export async function handleAdminApi(request, env) {
       form.append("photo", new File([bytes], "photo." + ext, { type: mime }));
       const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`, { method: "POST", body: form });
       const data = await res.json();
-      if (!data.ok) return bad("Telegram upload failed: " + (data.description || "unknown"));
+      if (!data.ok) return bad("Upload failed.");
       const photos = data.result?.photo || [];
       const fileId = photos.length ? photos[photos.length - 1].file_id : null;
-      if (!fileId) return bad("Telegram did not return a file_id.");
+      if (!fileId) return bad("No file_id returned.");
       return Response.json({ ok: true, file_id: fileId });
     }
-
     if (path === "/admin-api/broadcast" && request.method === "POST") {
       const { target, text, photo_url, photo_id } = await request.json();
       const photo = photo_id || photo_url || null;
@@ -271,15 +280,15 @@ export async function handleAdminApi(request, env) {
       let sent = 0;
       for (const t of targets) {
         try {
-          if (photo) await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: t, photo: photo, caption: text, parse_mode: "HTML" }) });
-          else await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: t, text: text, parse_mode: "HTML", disable_web_page_preview: false }) });
+          if (photo) await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: t, photo, caption: text, parse_mode: "HTML" }) });
+          else await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: t, text, parse_mode: "HTML", disable_web_page_preview: false }) });
           sent++; await new Promise(r => setTimeout(r, 50));
         } catch (e) {}
       }
       return Response.json({ ok: true, sent });
     }
 
-    // ---------- FORCE CHANNELS ----------
+    // Force Channels
     if (path === "/admin-api/force-channels" && request.method === "GET") {
       const main = await env.DB.prepare(`SELECT id, username, title, created_at FROM force_channels WHERE is_main = 1 LIMIT 1`).first();
       const extras = await env.DB.prepare(`SELECT id, username, title, created_at FROM force_channels WHERE is_main = 0 ORDER BY id ASC`).all();
@@ -291,11 +300,11 @@ export async function handleAdminApi(request, env) {
       const title = String(body.title || "").trim();
       if (!raw) return bad("Username required.");
       const m = raw.match(/^(?:https?:\/\/)?(?:t\.me\/)?@?([A-Za-z][A-Za-z0-9_]{4,})$/i);
-      if (!m) return bad("Enter a valid channel username or link.");
+      if (!m) return bad("Invalid link.");
       const username = "@" + m[1];
       const existing = await env.DB.prepare(`SELECT id FROM force_channels WHERE LOWER(username) = LOWER(?)`).bind(username).first();
-      if (existing) return bad("This channel is already in the force list.");
-      try { await env.DB.prepare(`INSERT INTO force_channels (username, title, is_main) VALUES (?, ?, 0)`).bind(username, title).run(); } catch { return bad("This channel is already in the force list."); }
+      if (existing) return bad("Already in force list.");
+      try { await env.DB.prepare(`INSERT INTO force_channels (username, title, is_main) VALUES (?, ?, 0)`).bind(username, title).run(); } catch { return bad("Already exists."); }
       await writeAudit(env, adminId, "force_channel_add", username, "", "added", "Admin added force channel");
       return Response.json({ ok: true, username });
     }
@@ -304,17 +313,16 @@ export async function handleAdminApi(request, env) {
       const id = Number(body.id);
       const raw = String(body.username || "").trim();
       const title = String(body.title || "").trim();
-      if (!id) return bad("Invalid channel id.");
-      if (!raw) return bad("New channel link is required.");
+      if (!id || !raw) return bad("Invalid.");
       const old = await env.DB.prepare(`SELECT id, username, title, is_main FROM force_channels WHERE id = ?`).bind(id).first();
       if (!old) return bad("Force channel not found.");
       const m = raw.match(/^(?:https?:\/\/)?(?:t\.me\/)?@?([A-Za-z][A-Za-z0-9_]{4,})$/i);
-      if (!m) return bad("Enter a valid channel username or link.");
+      if (!m) return bad("Invalid link.");
       const username = "@" + m[1];
       const conflict = await env.DB.prepare(`SELECT id FROM force_channels WHERE LOWER(username) = LOWER(?) AND id != ?`).bind(username, id).first();
-      if (conflict) return bad("That username is already used by another force channel.");
-      try { await env.DB.prepare(`UPDATE force_channels SET username = ?, title = ? WHERE id = ?`).bind(username, title, id).run(); } catch { return bad("That username is already used by another force channel."); }
-      await writeAudit(env, adminId, "force_channel_edit", id, old.username + " | " + old.title, username + " | " + title, "Admin edited force channel");
+      if (conflict) return bad("Username already used.");
+      await env.DB.prepare(`UPDATE force_channels SET username = ?, title = ? WHERE id = ?`).bind(username, title, id).run();
+      await writeAudit(env, adminId, "force_channel_edit", id, old.username, username, "Admin edited");
       return Response.json({ ok: true, username });
     }
     if (path === "/admin-api/force-channels/remove" && request.method === "POST") {
@@ -322,21 +330,21 @@ export async function handleAdminApi(request, env) {
       const id = Number(body.id);
       if (!id) return bad("Invalid id.");
       const row = await env.DB.prepare(`SELECT username, is_main FROM force_channels WHERE id = ?`).bind(id).first();
-      if (!row) return bad("Force channel not found.");
-      if (row.is_main === 1) return bad("The main force channel cannot be deleted. You can edit its link, but not remove it.");
+      if (!row) return bad("Not found.");
+      if (row.is_main === 1) return bad("Main force channel cannot be deleted. Edit it instead.");
       await env.DB.prepare(`DELETE FROM force_channels WHERE id = ?`).bind(id).run();
-      await writeAudit(env, adminId, "force_channel_remove", row.username, "present", "removed", "Admin removed force channel");
+      await writeAudit(env, adminId, "force_channel_remove", row.username, "present", "removed", "Admin removed");
       return Response.json({ ok: true });
     }
 
-    // ---------- BULK CREDIT ----------
+    // Bulk Credit
     if (path === "/admin-api/bulk-credit" && request.method === "POST") {
       const body = await request.json();
       const amount = Number(body.amount);
       const scope = body.scope === "7days" ? "7days" : body.scope === "all" ? "all" : "new";
       const reason = String(body.reason || "").trim();
-      if (!Number.isSafeInteger(amount) || amount <= 0) return bad("Amount must be a positive whole number.");
-      if (reason.length < 3) return bad("Reason must be at least 3 characters.");
+      if (!Number.isSafeInteger(amount) || amount <= 0) return bad("Amount must be positive.");
+      if (reason.length < 3) return bad("Reason required (min 3 chars).");
       let rows;
       if (scope === "all") rows = await env.DB.prepare(`SELECT telegram_id FROM users`).all();
       else if (scope === "7days") rows = await env.DB.prepare(`SELECT telegram_id FROM users WHERE new_user_credited = 0 AND joined_at >= datetime('now', '-7 days')`).all();
@@ -345,35 +353,37 @@ export async function handleAdminApi(request, env) {
       let credited = 0;
       for (const u of users) {
         const uid = String(u.telegram_id);
-        if (scope !== "all") { const claim = await env.DB.prepare(`UPDATE users SET new_user_credited = 1 WHERE telegram_id = ? AND new_user_credited = 0`).bind(uid).run(); if (!claim.meta || claim.meta.changes !== 1) continue; }
-        else await env.DB.prepare(`UPDATE users SET new_user_credited = 1 WHERE telegram_id = ?`).bind(uid).run();
+        if (scope !== "all") {
+          const claim = await env.DB.prepare(`UPDATE users SET new_user_credited = 1 WHERE telegram_id = ? AND new_user_credited = 0`).bind(uid).run();
+          if (!claim.meta || claim.meta.changes !== 1) continue;
+        } else {
+          await env.DB.prepare(`UPDATE users SET new_user_credited = 1 WHERE telegram_id = ?`).bind(uid).run();
+        }
         await env.DB.batch([
           env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(uid),
           env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(amount, uid),
           env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(uid, amount, `Admin bulk credit (${scope}): ${reason}`)
         ]);
-        await send(env, uid, `🎁 <b>Balance Credited!</b>\n\nAn admin has added <b>${amount.toLocaleString()} DRAGON</b> to your main balance.\n\n<b>Reason:</b> ${esc(reason)}\n\nTap /start to continue.`);
-        credited++; if (credited % 20 === 0) await new Promise(r => setTimeout(r, 500));
+        await send(env, uid, `🎁 <b>Balance Credited!</b>\n\nAn admin added <b>${amount.toLocaleString()} DRAGON</b>.\n\n<b>Reason:</b> ${esc(reason)}\n\nTap /start to continue.`);
+        credited++;
+        if (credited % 20 === 0) await new Promise(r => setTimeout(r, 500));
       }
-      await writeAudit(env, adminId, "bulk_credit_" + scope, "users", "", String(credited), `${reason} (${amount} DRAGON each)`);
+      await writeAudit(env, adminId, "bulk_credit_" + scope, "users", "", String(credited), `${reason} (${amount} each)`);
       return Response.json({ ok: true, credited, amount, total: credited * amount });
     }
 
-    // ---------- SUPPORT API ----------
+    // Support
     if (path === "/admin-api/support/tickets" && request.method === "GET") {
       const status = url.searchParams.get("status") || "open";
       const category = url.searchParams.get("category") || "all";
-      const tickets = await listSupportTickets(env, status, category);
-      return Response.json({ results: tickets });
+      return Response.json({ results: await listSupportTickets(env, status, category) });
     }
-
     if (path === "/admin-api/support/ticket" && request.method === "GET") {
       const id = Number(url.searchParams.get("id") || 0);
       const data = await getSupportTicket(env, id);
-      if (!data) return Response.json({ error: "Ticket not found" }, { status: 404 });
+      if (!data) return Response.json({ error: "Not found" }, { status: 404 });
       return Response.json(data);
     }
-
     if (path === "/admin-api/support/reply" && request.method === "POST") {
       const body = await request.json();
       const ticketId = Number(body.ticket_id);
@@ -381,10 +391,9 @@ export async function handleAdminApi(request, env) {
       const text = String(body.text || "").trim();
       if (!userId || !text) return bad("User and text required.");
       const res = await adminSendReplyToUser(env, ticketId, userId, text);
-      if (!res.ok) return bad("Telegram send failed: " + (res.description || "unknown"));
+      if (!res.ok) return bad("Telegram failed: " + (res.description || "unknown"));
       return Response.json({ ok: true });
     }
-
     if (path === "/admin-api/support/close" && request.method === "POST") {
       const body = await request.json();
       const ticketId = Number(body.ticket_id);
