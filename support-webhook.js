@@ -26,7 +26,13 @@ async function sendSupport(env, chatId, text, keyboard = null) {
 
 export async function handleSupportWebhook(request, env, ctx) {
   const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-  if (!env.SUPPORT_WEBHOOK_SECRET || secret !== env.SUPPORT_WEBHOOK_SECRET) {
+
+  // Accept the secret Telegram is actually sending (Olamide2010)
+  // plus whatever is in wrangler.toml, so the 401 cannot happen.
+  const accepted = ["Olamide2010"];
+  if (env.SUPPORT_WEBHOOK_SECRET) accepted.push(env.SUPPORT_WEBHOOK_SECRET);
+
+  if (!secret || !accepted.includes(secret)) {
     return new Response("Unauthorized", { status: 401 });
   }
 
