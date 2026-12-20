@@ -7,7 +7,21 @@ async function tg(env, method, data) {
   const r = await fetch(`https://api.telegram.org/bot${env.SUPPORT_BOT_TOKEN}/${method}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data)
   });
-  return r.json();
+
+  let result;
+  try {
+    result = await r.json();
+  } catch (e) {
+    throw new Error(`Telegram ${method} invalid response: ${r.status}`);
+  }
+
+  if (!r.ok || !result.ok) {
+    const desc = result?.description || `HTTP ${r.status}`;
+    console.error(`SUPPORT TG ERROR [${method}]: ${desc}`, JSON.stringify(result));
+    throw new Error(`Telegram ${method} failed: ${desc}`);
+  }
+
+  return result;
 }
 
 async function send(env, chatId, text, keyboard = null) {
@@ -81,7 +95,7 @@ export async function startSupportChat(env, chatId, user) {
   await setState(env, uid, state.ticket_id || null, "ai");
   return send(env, chatId,
     `🤖 <b>DRAGON AI Support</b>\n\nAsk me anything about DRAGON Marketplace.\n\n` +
-    `• 💰 Balance · 🪙 Deposit & proof\n• ⚡ Earning · 🎬 Watch Ads\n• 👁 Views · ❤️ Reactions\n• 📢 Promote & pricing · 👥 Referrals\n• ⚡ Premium Boost\n\n` +
+    `• 💰 Balance · 🪙 Deposit &amp; proof\n• ⚡ Earning · 🎬 Watch Ads\n• 👁 Views · ❤️ Reactions\n• 📢 Promote &amp; pricing · 👥 Referrals\n• ⚡ Premium Boost\n\n` +
     `Type <b>admin</b> for a human.`,
     { inline_keyboard: [[marketplaceButton(env)]] });
 }
@@ -143,7 +157,7 @@ async function generateAnswer(env, user, text) {
   if (intent === "ads") return { intent, reply: `🎬 <b>Watch Ads</b>\n\nReward: <b>100 DRAGON</b> per completed ad.\nCooldown: <b>4 minutes</b> between ads.\nRewards go directly to your <b>available balance</b>.\n\nTap <b>🎬 Watch Ads</b> in the marketplace bot.` };
   if (intent === "views") return { intent, reply: `👁 <b>Views</b>\n\nOpen <b>⚡ Earn DRAGON → 👁 Views</b> in the marketplace bot.\nThe post is shown, the bot waits <b>12 seconds</b>, then credits <b>150 DRAGON</b> automatically.` };
   if (intent === "reactions") return { intent, reply: `❤️ <b>Reactions</b>\n\nOpen the post, add a normal reaction (not anonymous), then return to the marketplace bot and tap <b>✅ Check</b>. Reward: <b>250 DRAGON</b>.` };
-  if (intent === "bots") return { intent, reply: `🤖 <b>Bot & Mini App Tasks</b>\n\nComplete the action, upload a screenshot proof. Admin reviews within <b>12 hours</b> (or auto-approves). Reward: <b>2,500–3,000 DRAGON</b>.` };
+  if (intent === "bots") return { intent, reply: `🤖 <b>Bot &amp; Mini App Tasks</b>\n\nComplete the action, upload a screenshot proof. Admin reviews within <b>12 hours</b> (or auto-approves). Reward: <b>2,500–3,000 DRAGON</b>.` };
   if (intent === "boost") return { intent, reply: `⚡ <b>Premium Boost</b>\n\nBoost tasks are for <b>Telegram Premium</b> users only.\n\nAdvertiser pricing:\n• 7 Days — 25,000 DRAGON / subscriber\n• 30 Days — 45,000 DRAGON / subscriber\n\nIf you are Premium, open <b>⚡ Earn DRAGON → ⚡ Boost</b>.` };
   if (intent === "promote") return { intent, reply: `📢 <b>Promote with DRAGON</b>\n\n<b>Pricing:</b>\n• Channel / Group Members — 750 DRAGON each\n• Post Views — 150 DRAGON each\n• Post Reactions — 250 DRAGON each\n• Bot Start — 2,500 DRAGON each\n• Mini App Action — 3,000 DRAGON each\n• Premium Boost 7d — 25,000 DRAGON each\n• Premium Boost 30d — 45,000 DRAGON each\n\nMinimum order: 50 units. 14-day force-join protection. Refunded on cancel.` };
   if (intent === "refer") {
@@ -266,6 +280,9 @@ export async function handleAdminSupportMessage(env, message) {
   const text = (message.text || message.caption || "").trim();
   const photo = message.photo && message.photo.length ? message.photo[message.photo.length - 1].file_id : null;
   const doc = message.document ? message.document.file_id : null;
+
+  // Never let an old admin draft swallow /start
+  if (text === "/start") return false;
 
   if (text === "/cancel") {
     const draft = await env.DB.prepare(`SELECT * FROM support_admin_drafts WHERE admin_id = ?`).bind(OWNER_ID).first();
