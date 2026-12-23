@@ -5,8 +5,11 @@ import {
 } from "./support.js";
 
 const OWNER_ID = "8323896060";
+const PAUSE_MS = 100;
+const PROGRESS_EVERY = 50;
 const bad = message => Response.json({ error: message }, { status: 400 });
 const esc = v => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function verifyWebApp(initData, botToken) {
   if (!initData || !botToken) return null;
@@ -123,6 +126,75 @@ async function dismissReport(env, chatId, reportId) {
   if (chatId) await send(env, chatId, `🗑 Report #${reportId} dismissed.`);
 }
 
+// ---------- BROADCAST RUNS (Admin panel) ----------
+
+// Builds the target list for a run
+async function broadcastTargets(env, target, specificId) {
+  if (target === "specific") return specificId ? [specificId] : [];
+  if (target === "chats") {
+    const rows = await env.DB.prepare(`SELECT chat_id FROM bot_chats WHERE can_post = 1`).all();
+    return (rows.results || []).map(r => r.chat_id);
+  }
+  const rows = await env.DB.prepare(`SELECT telegram_id FROM users`).all();
+  return (rows.results || []).map(r => r.telegram_id);
+}
+
+// Sends one run in the background, updating its row as it goes
+async function runBroadcast(env, runId, target, targets, payload) {
+  let sent = 0, failed = 0, done = 0;
+  for (const t of targets) {
+    const body = payload.photo
+      ? { chat_id: t, photo: payload.photo, caption: payload.text, parse_mode: "HTML" }
+      : { chat_id: t, text: payload.text, parse_mode: "HTML" };
+    const res = await tgCall(env, payload.photo ? "sendPhoto" : "sendMessage", body);
+    if (res.ok) sent++;
+    else {
+      failed++;
+      if (target === "chats") {
+        await env.DB.prepare(`UPDATE bot_chats SET can_post = 0 WHERE chat_id = ?`).bind(String(t)).run();
+      }
+    }
+    done++;
+    if (done % PROGRESS_EVERY === 0 || done === targets.length) {
+      await env.DB.prepare(`UPDATE broadcast_runs SET done = ?, sent = ?, failed = ? WHERE id = ?`).bind(done, sent, failed, runId).run();
+    }
+    await sleep(PAUSE_MS);
+  }
+  await env.DB.prepare(`UPDATE broadcast_runs SET status = 'finished', finished_at = ? WHERE id = ?`)
+    .bind(Math.floor(Date.now() / 1000), runId).run();
+}
+
+async function startBroadcastRun(env, ctx, adminId, request) {
+  const { target, text, photo_id, photo_url, specific_id } = await request.json();
+  const photo = photo_id || photo_url || null;
+  if (!text && !photo) return bad("Text or image required.");
+  if (target === "specific" && !specific_id) return bad("Chat ID or @username required.");
+
+  const targets = await broadcastTargets(env, target, String(specific_id || "").trim());
+  if (!targets.length) return bad("No targets found for this choice.");
+
+  const ins = await env.DB.prepare(`INSERT INTO broadcast_runs (target, total, done, sent, failed, status, started_at) VALUES (?, ?, 0, 0, 0, 'running', ?)`)
+    .bind(target, targets.length, Math.floor(Date.now() / 1000)).run();
+  const runId = ins.meta.last_row_id;
+
+  await writeAudit(env, adminId, "broadcast_" + target, "run#" + runId, "", String(targets.length), "Admin panel broadcast");
+
+  const job = runBroadcast(env, runId, target, targets, { text, photo });
+  if (ctx && ctx.waitUntil) ctx.waitUntil(job);
+  else await job;
+
+  return Response.json({ ok: true, runId, total: targets.length });
+}
+
+async function broadcastStatus(env, runId) {
+  const row = await env.DB.prepare(`SELECT id, target, total, done, sent, failed, status, started_at, finished_at FROM broadcast_runs WHERE id = ?`).bind(Number(runId)).first();
+  if (!row) return Response.json({ error: "Run not found" }, { status: 404 });
+  const seconds = Math.round(((row.finished_at || Math.floor(Date.now() / 1000)) - row.started_at));
+  return Response.json({ ...row, seconds });
+}
+
+// ---------- ADMIN CALLBACKS (bot chat buttons) ----------
+
 export async function handleAdminMessage(env, message) {
   const fromId = String(message.from.id);
   if (fromId !== OWNER_ID) return false;
@@ -162,7 +234,9 @@ export async function handleAdminCallback(env, chatId, user, data) {
   return false;
 }
 
-export async function handleAdminApi(request, env) {
+// ---------- ADMIN API ----------
+
+export async function handleAdminApi(request, env, ctx) {
   const auth = await requireOwner(request, env);
   if (auth.response) return auth.response;
   const adminId = String(auth.user.id);
@@ -251,6 +325,8 @@ export async function handleAdminApi(request, env) {
     }
     if (path === "/admin-api/reports/pause" && request.method === "POST") { const { id } = await request.json(); await pauseTaskFromReport(env, null, Number(id)); return Response.json({ ok: true }); }
     if (path === "/admin-api/reports/dismiss" && request.method === "POST") { const { id } = await request.json(); await dismissReport(env, null, Number(id)); return Response.json({ ok: true }); }
+
+    // Broadcast: upload image, start run, poll status
     if (path === "/admin-api/broadcast/upload-photo" && request.method === "POST") {
       const body = await request.json();
       const base64 = String(body.file_base64 || "");
@@ -270,22 +346,11 @@ export async function handleAdminApi(request, env) {
       if (!fileId) return bad("No file_id returned.");
       return Response.json({ ok: true, file_id: fileId });
     }
-    if (path === "/admin-api/broadcast" && request.method === "POST") {
-      const { target, text, photo_url, photo_id } = await request.json();
-      const photo = photo_id || photo_url || null;
-      if (!text && !photo) return bad("Text or Image required.");
-      let targets = [];
-      if (target === 'chats') { const rows = await env.DB.prepare(`SELECT chat_id FROM bot_chats WHERE can_post = 1`).all(); targets = rows.results.map(r => r.chat_id); }
-      else { const rows = await env.DB.prepare(`SELECT telegram_id FROM users`).all(); targets = rows.results.map(r => r.telegram_id); }
-      let sent = 0;
-      for (const t of targets) {
-        try {
-          if (photo) await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: t, photo, caption: text, parse_mode: "HTML" }) });
-          else await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: t, text, parse_mode: "HTML", disable_web_page_preview: false }) });
-          sent++; await new Promise(r => setTimeout(r, 50));
-        } catch (e) {}
-      }
-      return Response.json({ ok: true, sent });
+    if (path === "/admin-api/broadcast/start" && request.method === "POST") {
+      return startBroadcastRun(env, ctx, adminId, request);
+    }
+    if (path === "/admin-api/broadcast/status" && request.method === "GET") {
+      return broadcastStatus(env, url.searchParams.get("id"));
     }
 
     // Force Channels
@@ -366,7 +431,7 @@ export async function handleAdminApi(request, env) {
         ]);
         await send(env, uid, `🎁 <b>Balance Credited!</b>\n\nAn admin added <b>${amount.toLocaleString()} DRAGON</b>.\n\n<b>Reason:</b> ${esc(reason)}\n\nTap /start to continue.`);
         credited++;
-        if (credited % 20 === 0) await new Promise(r => setTimeout(r, 500));
+        if (credited % 20 === 0) await sleep(500);
       }
       await writeAudit(env, adminId, "bulk_credit_" + scope, "users", "", String(credited), `${reason} (${amount} each)`);
       return Response.json({ ok: true, credited, amount, total: credited * amount });
