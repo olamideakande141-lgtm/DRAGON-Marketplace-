@@ -1018,7 +1018,7 @@ export default {
       return new Response("OK");
     }
 
-    if (url.pathname.startsWith("/admin-api/")) return handleAdminApi(request, env);
+    if (url.pathname.startsWith("/admin-api/")) return handleAdminApi(request, env, ctx);
     if (url.pathname.startsWith("/api/")) return handleApi(request, env);
     if (env.ASSETS) return env.ASSETS.fetch(request);
     return new Response("DRAGON Marketplace is running.");
