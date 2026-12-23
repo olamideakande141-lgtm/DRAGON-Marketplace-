@@ -163,10 +163,14 @@
   <h3 style="font-size:16px;">Broadcast Message</h3>
   <div class="card">
     <label class="field-label">Target</label>
-    <select id="bc-target">
+    <select id="bc-target" onchange="toggleSpecific()">
       <option value="users">To All Bot Users</option>
       <option value="chats">To All Channels / Groups</option>
+      <option value="specific">Specific Chat (ID or @username)</option>
     </select>
+    <div id="bc-specific-wrap" class="hidden">
+      <input type="text" id="bc-specific" placeholder="@channel or -100123456789">
+    </div>
     <label class="field-label">Upload Image from Gallery</label>
     <input type="file" id="bc-photo-file" class="file-input" accept="image/*" onchange="uploadBroadcastPhoto(event)">
     <input type="hidden" id="bc-photo-id">
@@ -175,7 +179,11 @@
     <input type="text" id="bc-photo" placeholder="https://.../image.jpg">
     <label class="field-label">Message / Caption</label>
     <textarea id="bc-text" rows="5" placeholder="Enter message or caption (supports HTML)..."></textarea>
-    <button class="btn-blue" onclick="sendBroadcast()">🚀 Send Broadcast</button>
+    <button class="btn-blue" id="bc-send-btn" onclick="sendBroadcast()">🚀 Send Broadcast</button>
+  </div>
+  <div id="bc-progress" class="card hidden">
+    <div class="user-name" id="bc-status">Processing broadcast</div>
+    <div class="user-meta" id="bc-counts" style="font-size:14px;margin-top:8px;line-height:1.9;"></div>
   </div>
 </div>
 
@@ -518,18 +526,46 @@ async function uploadBroadcastPhoto(event) {
   reader.onerror = () => { preview.textContent = '❌ Could not read image.'; };
   reader.readAsDataURL(file);
 }
+
+function toggleSpecific() {
+  const isSpecific = document.getElementById('bc-target').value === 'specific';
+  document.getElementById('bc-specific-wrap').classList.toggle('hidden', !isSpecific);
+}
+
 async function sendBroadcast() {
   const target = document.getElementById('bc-target').value;
   const photo_url = document.getElementById('bc-photo').value.trim();
   const photo_id = document.getElementById('bc-photo-id').value.trim();
   const text = document.getElementById('bc-text').value.trim();
+  const specific_id = document.getElementById('bc-specific').value.trim();
   if (!text && !photo_url && !photo_id) return alert("Enter text or select an image.");
-  if (!confirm(`Send to ${target === 'users' ? 'ALL USERS' : 'ALL CHANNELS/GROUPS'}?`)) return;
+  if (target === 'specific' && !specific_id) return alert("Enter a chat ID or @username.");
+  const label = target === 'users' ? 'ALL USERS' : target === 'chats' ? 'ALL CHANNELS/GROUPS' : 'the specific chat';
+  if (!confirm(`Send to ${label}?`)) return;
+  const btn = document.getElementById('bc-send-btn');
+  btn.disabled = true;
   try {
-    const res = await api('/admin-api/broadcast', { target, text, photo_url, photo_id });
-    alert(`Broadcast sent to ${res.sent} targets!`);
-    document.getElementById('bc-photo').value = ''; document.getElementById('bc-photo-id').value = ''; document.getElementById('bc-photo-file').value = ''; document.getElementById('bc-photo-preview').textContent = ''; document.getElementById('bc-text').value = '';
+    const res = await api('/admin-api/broadcast/start', { target, text, photo_url, photo_id, specific_id });
+    document.getElementById('bc-progress').classList.remove('hidden');
+    await pollBroadcast(res.runId);
+    document.getElementById('bc-photo').value = ''; document.getElementById('bc-photo-id').value = '';
+    document.getElementById('bc-photo-file').value = ''; document.getElementById('bc-photo-preview').textContent = '';
+    document.getElementById('bc-text').value = '';
   } catch(e) { alert(e.message); }
+  finally { btn.disabled = false; }
+}
+
+async function pollBroadcast(runId) {
+  const status = document.getElementById('bc-status');
+  const counts = document.getElementById('bc-counts');
+  while (true) {
+    const r = await api('/admin-api/broadcast/status?id=' + runId);
+    const pct = r.total ? Math.round((r.done / r.total) * 100) : 0;
+    status.textContent = r.status === 'finished' ? '✅ Broadcast complete' : '⏳ Processing broadcast...';
+    counts.innerHTML = `Total targets: <b>${r.total}</b><br>Done: <b>${r.done}</b> / ${r.total} (${pct}%)<br>Sent: <b style="color:#34d399;">${r.sent}</b><br>Failed: <b style="color:#f87171;">${r.failed}</b><br>Time: ${r.seconds}s`;
+    if (r.status === 'finished') break;
+    await new Promise(res => setTimeout(res, 3000));
+  }
 }
 
 loadDash();
