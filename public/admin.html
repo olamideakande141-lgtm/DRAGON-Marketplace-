@@ -128,6 +128,27 @@
 </div>
 
 <div id="tab-users" class="hidden">
+  <h3 style="font-size:16px;">Bonus Pool (New Users)</h3>
+  <div class="card">
+    <div class="user-meta" id="pool-status" style="font-size:14px;line-height:1.9;">Loading pool...</div>
+    <label class="field-label" style="margin-top:10px;">Pool amount (taken from your balance)</label>
+    <input type="number" id="pool-amount" placeholder="e.g. 1000000" min="1">
+    <label class="field-label">Bonus per new user (DRAGON)</label>
+    <input type="number" id="pool-bonus" placeholder="e.g. 20000" min="1">
+    <label class="field-label">Reason (required)</label>
+    <input type="text" id="pool-reason" placeholder="e.g. New user welcome bonus, Dec 2026">
+    <div class="bulk-buttons">
+      <button class="btn-green" onclick="poolFund()">💰 Fund Pool</button>
+      <div class="flex">
+        <button class="btn-blue" style="flex:1;" onclick="poolSet('resume')">▶️ Resume</button>
+        <button class="btn-yellow" style="flex:1;" onclick="poolSet('pause')">⏸ Pause</button>
+        <button class="btn-red" style="flex:1;" onclick="poolSet('stop')">⏹ Stop</button>
+      </div>
+    </div>
+    <p class="hint">Pool starts paused. Resume only after the lawyer review is done. Every action is logged.</p>
+    <div id="pool-feedback" class="feedback hidden"></div>
+  </div>
+
   <h3 style="font-size:16px;">Bulk Credit Users</h3>
   <div class="card">
     <label class="field-label">Amount per user (DRAGON)</label>
@@ -269,7 +290,7 @@ function switchTab(tab, el) {
   if (tab === 'dash') loadDash();
   if (tab === 'submissions') loadSubmissions();
   if (tab === 'reports') loadReports();
-  if (tab === 'users') searchUsers();
+  if (tab === 'users') { loadPool(); searchUsers(); }
   if (tab === 'force') loadForceChannels();
   if (tab === 'support') loadSupportTickets();
 }
@@ -437,6 +458,42 @@ async function submitUserAction() {
   } catch(e) { showModalFeedback('❌ ' + e.message, false); resetActionButtons(); }
 }
 function showModalFeedback(msg, ok) { const fb = document.getElementById('modal-feedback'); fb.textContent = msg; fb.className = 'feedback ' + (ok ? 'ok' : 'err'); fb.classList.remove('hidden'); }
+
+async function loadPool() {
+  const box = document.getElementById('pool-status');
+  try {
+    const p = await api('/admin-api/bonus/status');
+    if (!p.total && p.status !== 'paused') { box.innerHTML = 'Pool not set.'; return; }
+    box.innerHTML = `Status: <b>${String(p.status || 'paused').toUpperCase()}</b><br>Pool total: <b>${Number(p.total || 0).toLocaleString()}</b> DRAGON<br>Remaining: <b>${Number(p.remaining || 0).toLocaleString()}</b> DRAGON<br>Bonus per user: <b>${Number(p.bonus_per_user || 0).toLocaleString()}</b> DRAGON<br>Claims made: <b>${Number(p.claims || 0)}</b><br>Reason: ${esc(p.reason || '—')}`;
+  } catch(e) { box.innerHTML = 'Error: ' + e.message; }
+}
+
+function poolMsg(msg, ok) { const fb = document.getElementById('pool-feedback'); fb.textContent = msg; fb.className = 'feedback ' + (ok ? 'ok' : 'err'); fb.classList.remove('hidden'); }
+
+async function poolFund() {
+  const amount = Number(document.getElementById('pool-amount').value);
+  const bonus = Number(document.getElementById('pool-bonus').value);
+  const reason = document.getElementById('pool-reason').value.trim();
+  if (!amount || !bonus || reason.length < 3) return poolMsg('Enter pool amount, bonus, and a reason (min 3).', false);
+  if (!confirm(`Move ${amount.toLocaleString()} DRAGON from YOUR balance into the bonus pool?\nBonus per user: ${bonus.toLocaleString()}\nReason: ${reason}`)) return;
+  try {
+    await api('/admin-api/bonus/fund', { amount, bonus_per_user: bonus, reason });
+    poolMsg('✅ Pool funded. It is PAUSED. Press Resume when ready.', true);
+    document.getElementById('pool-amount').value = ''; document.getElementById('pool-bonus').value = ''; document.getElementById('pool-reason').value = '';
+    loadPool();
+  } catch(e) { poolMsg('❌ ' + e.message, false); }
+}
+
+async function poolSet(action) {
+  const reason = document.getElementById('pool-reason').value.trim() || prompt(`Reason for ${action}:`);
+  if (!reason || reason.length < 3) return poolMsg('Reason required (min 3).', false);
+  if (!confirm(`${action.toUpperCase()} the bonus pool?`)) return;
+  try {
+    await api('/admin-api/bonus/set-status', { action, reason });
+    poolMsg(`✅ Pool ${action} done.`, true);
+    loadPool();
+  } catch(e) { poolMsg('❌ ' + e.message, false); }
+}
 
 async function bulkCredit(scope) {
   const amount = Number(document.getElementById('bulk-amount').value);
