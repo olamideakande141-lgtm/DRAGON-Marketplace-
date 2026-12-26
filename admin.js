@@ -128,7 +128,6 @@ async function dismissReport(env, chatId, reportId) {
 
 // ---------- BROADCAST RUNS (Admin panel) ----------
 
-// Builds the target list for a run
 async function broadcastTargets(env, target, specificId) {
   if (target === "specific") return specificId ? [specificId] : [];
   if (target === "chats") {
@@ -139,7 +138,6 @@ async function broadcastTargets(env, target, specificId) {
   return (rows.results || []).map(r => r.telegram_id);
 }
 
-// Sends one run in the background, updating its row as it goes
 async function runBroadcast(env, runId, target, targets, payload) {
   let sent = 0, failed = 0, done = 0;
   for (const t of targets) {
@@ -191,6 +189,60 @@ async function broadcastStatus(env, runId) {
   if (!row) return Response.json({ error: "Run not found" }, { status: 404 });
   const seconds = Math.round(((row.finished_at || Math.floor(Date.now() / 1000)) - row.started_at));
   return Response.json({ ...row, seconds });
+}
+
+// ---------- BONUS POOL (new user welcome bonus, funded from owner balance) ----------
+
+async function getPool(env) {
+  return env.DB.prepare(`SELECT id, total, remaining, bonus_per_user, status, reason, claims, updated_at FROM bonus_pool WHERE id = 1`).first();
+}
+
+async function bonusFund(env, adminId, body) {
+  const amount = Number(body.amount);
+  const bonusPer = Number(body.bonus_per_user);
+  const reason = String(body.reason || "").trim();
+  if (!Number.isSafeInteger(amount) || amount <= 0) return bad("Pool amount must be a positive whole number.");
+  if (!Number.isSafeInteger(bonusPer) || bonusPer <= 0) return bad("Bonus per user must be a positive whole number.");
+  if (bonusPer > amount) return bad("Bonus per user cannot be more than the pool amount.");
+  if (reason.length < 3) return bad("Reason required (min 3 chars).");
+
+  const pool = await getPool(env);
+  if (pool && pool.status === "active") return bad("Pool is already active. Stop it before funding again.");
+
+  const move = await env.DB.prepare(`UPDATE balances SET available = available - ? WHERE telegram_id = ? AND available >= ?`)
+    .bind(amount, adminId, amount).run();
+  if (!move.meta || move.meta.changes !== 1) return bad("Your main balance is too low to fund this pool.");
+
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE bonus_pool SET total = ?, remaining = ?, bonus_per_user = ?, status = 'paused', reason = ?, claims = 0, updated_at = CURRENT_TIMESTAMP WHERE id = 1`)
+      .bind(amount, amount, bonusPer, reason),
+    env.DB.prepare(`DELETE FROM bonus_claims`),
+    env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`)
+      .bind(adminId, -amount, "Bonus pool funded: " + reason)
+  ]);
+  await writeAudit(env, adminId, "bonus_fund", "bonus_pool", "", String(amount), reason);
+  return Response.json({ ok: true, status: "paused", total: amount, remaining: amount, bonus_per_user: bonusPer });
+}
+
+async function bonusSetStatus(env, adminId, body) {
+  const action = String(body.action || "");
+  const reason = String(body.reason || "").trim();
+  if (reason.length < 3) return bad("Reason required (min 3 chars).");
+  const pool = await getPool(env);
+  if (!pool) return bad("Pool not found.");
+
+  if (action === "resume") {
+    if (Number(pool.remaining) <= 0 || Number(pool.bonus_per_user) <= 0) return bad("Pool is not funded. Fund it first.");
+    await env.DB.prepare(`UPDATE bonus_pool SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = 1`).run();
+  } else if (action === "pause") {
+    await env.DB.prepare(`UPDATE bonus_pool SET status = 'paused', updated_at = CURRENT_TIMESTAMP WHERE id = 1`).run();
+  } else if (action === "stop") {
+    await env.DB.prepare(`UPDATE bonus_pool SET status = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE id = 1`).run();
+  } else {
+    return bad("Action must be pause, resume, or stop.");
+  }
+  await writeAudit(env, adminId, "bonus_" + action, "bonus_pool", pool.status, action === "resume" ? "active" : action === "pause" ? "paused" : "stopped", reason);
+  return Response.json({ ok: true, status: action === "resume" ? "active" : action === "pause" ? "paused" : "stopped" });
 }
 
 // ---------- ADMIN CALLBACKS (bot chat buttons) ----------
@@ -326,7 +378,7 @@ export async function handleAdminApi(request, env, ctx) {
     if (path === "/admin-api/reports/pause" && request.method === "POST") { const { id } = await request.json(); await pauseTaskFromReport(env, null, Number(id)); return Response.json({ ok: true }); }
     if (path === "/admin-api/reports/dismiss" && request.method === "POST") { const { id } = await request.json(); await dismissReport(env, null, Number(id)); return Response.json({ ok: true }); }
 
-    // Broadcast: upload image, start run, poll status
+    // Broadcast
     if (path === "/admin-api/broadcast/upload-photo" && request.method === "POST") {
       const body = await request.json();
       const base64 = String(body.file_base64 || "");
@@ -351,6 +403,19 @@ export async function handleAdminApi(request, env, ctx) {
     }
     if (path === "/admin-api/broadcast/status" && request.method === "GET") {
       return broadcastStatus(env, url.searchParams.get("id"));
+    }
+
+    // Bonus pool
+    if (path === "/admin-api/bonus/status" && request.method === "GET") {
+      const pool = await getPool(env);
+      const claims = await scalar(env, "SELECT COUNT(*) FROM bonus_claims");
+      return Response.json({ ...(pool || {}), claims });
+    }
+    if (path === "/admin-api/bonus/fund" && request.method === "POST") {
+      return bonusFund(env, adminId, await request.json());
+    }
+    if (path === "/admin-api/bonus/set-status" && request.method === "POST") {
+      return bonusSetStatus(env, adminId, await request.json());
     }
 
     // Force Channels
