@@ -758,6 +758,44 @@ async function handleDraftText(env, chatId, user, draft, text) {
   return sendMessage(env, chatId, "Please use the buttons above, or tap Cancel.", cancelKeyboard());
 }
 
+// ---------- NEW USER BONUS (funded pool only) ----------
+async function claimWelcomeBonus(env, chatId, user) {
+  const uid = String(user.id);
+
+  const already = await env.DB.prepare(`SELECT 1 FROM bonus_claims WHERE telegram_id = ?`).bind(uid).first();
+  if (already) return;
+
+  const pool = await env.DB.prepare(`SELECT status, remaining, bonus_per_user FROM bonus_pool WHERE id = 1`).first();
+  if (!pool || pool.status !== "active") return;
+
+  const amount = Number(pool.bonus_per_user);
+  if (!amount || Number(pool.remaining) < amount) {
+    await env.DB.prepare(`UPDATE bonus_pool SET status = 'empty', updated_at = CURRENT_TIMESTAMP WHERE id = 1 AND remaining < bonus_per_user`).run();
+    return;
+  }
+
+  const take = await env.DB.prepare(`UPDATE bonus_pool SET remaining = remaining - ?, claims = claims + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1 AND status = 'active' AND remaining >= ?`)
+    .bind(amount, amount).run();
+  if (!take.meta || take.meta.changes !== 1) return;
+
+  const claim = await env.DB.prepare(`INSERT OR IGNORE INTO bonus_claims (telegram_id, amount, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)`)
+    .bind(uid, amount).run();
+  if (!claim.meta || claim.meta.changes !== 1) {
+    await env.DB.prepare(`UPDATE bonus_pool SET remaining = remaining + ?, claims = claims - 1 WHERE id = 1`).bind(amount).run();
+    return;
+  }
+
+  await env.DB.batch([
+    env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(uid),
+    env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(amount, uid),
+    env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(uid, amount, "Welcome bonus (pool)")
+  ]);
+
+  const after = await env.DB.prepare(`SELECT remaining FROM bonus_pool WHERE id = 1`).first();
+  await sendMessage(env, chatId,
+    `🎁 <b>Welcome bonus credited</b>\n\nYou received <b>${fmt(amount)} DRAGON</b> from the limited new-user bonus pool.\nPool remaining: <b>${fmt(after?.remaining)} DRAGON</b>.\n\nThe bonus is once per user while the pool lasts.`);
+}
+
 // ---------- MAIN ACTIONS ----------
 async function handleAction(env, chatId, user, action) {
   if (action === "menu") return showHome(env, chatId, user.id, user.first_name);
@@ -886,6 +924,7 @@ async function handleMessage(env, message) {
       return showJoinMessage(env, chatId, user.first_name);
     }
     await registerUser(env, user, referrer);
+    await claimWelcomeBonus(env, chatId, user);
     return showHome(env, chatId, user.id, user.first_name);
   }
 
