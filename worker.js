@@ -360,6 +360,7 @@ function validateDestination(type, raw) {
   let text = String(raw || "").trim();
   text = text.split('?')[0];
   if (type === "channel" || type === "group" || type === "premium7" || type === "premium30") {
+    text = text.replace(/^(?:https:\/\/)?t\.me\/boost\//i, "https://t.me/");
     const m = text.match(/^(?:https:\/\/)?t\.me\/([A-Za-z][A-Za-z0-9_]{4,})$|^@([A-Za-z][A-Za-z0-9_]{4,})$/i);
     return m ? "https://t.me/" + (m[1] || m[2]) : null;
   }
