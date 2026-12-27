@@ -416,9 +416,9 @@ async function getDraft(env, id) { return env.DB.prepare(`SELECT * FROM promo_dr
 
 async function saveDraft(env, id, d) {
   await env.DB.prepare(`
-    INSERT OR REPLACE INTO promo_drafts (telegram_id, step, campaign_type, destination, description, quantity, proofs, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-  `).bind(String(id), d.step, d.campaign_type || null, d.destination || null, d.description || null, d.quantity || null, d.proofs || "[]").run();
+    INSERT OR REPLACE INTO promo_drafts (telegram_id, step, campaign_type, destination, description, quantity, proofs, boost_url, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+  `).bind(String(id), d.step, d.campaign_type || null, d.destination || null, d.description || null, d.quantity || null, d.proofs || "[]", d.boost_url || null).run();
 }
 
 async function deleteDraft(env, id) { await env.DB.prepare(`DELETE FROM promo_drafts WHERE telegram_id = ?`).bind(String(id)).run(); }
@@ -617,9 +617,7 @@ async function createCampaign(env, chatId, user) {
     else if (d.campaign_type === "premium7") { taskTitle = "⚡ Premium @" + username + " (7d)"; taskKind = "join"; }
     else if (d.campaign_type === "premium30") { taskTitle = "⚡ Premium @" + username + " (30d)"; taskKind = "join"; }
     else { taskTitle = "Join @" + username; taskKind = "join"; }
-    let boostRaw = null;
-    try { boostRaw = JSON.parse(d.proofs || "{}").boost_url || null; } catch {}
-    const displayUrl = boostRaw || d.destination || null;
+    const displayUrl = d.boost_url || d.destination || null;
     const taskResult = await env.DB.prepare(`INSERT INTO tasks (title, chat_username, reward, status, kind, campaign_id, message_id, adv_msg_id, display_url, created_at) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`).bind(taskTitle, username, info.unit, taskKind, campaignId, postId ? Number(postId) : null, advMsgId, displayUrl).run();
     taskId = taskResult.meta.last_row_id;
     const steps = [
@@ -750,8 +748,7 @@ async function handleDraftText(env, chatId, user, draft, text) {
       if (!(await botIsAdminIn(env, normalized))) return sendMessage(env, chatId, `⚠️ <b>Admin Access Required</b>\n\nAdd <b>@dragon_promotion_bot</b> as admin.`, cancelKeyboard());
     }
     const boostUrl = rawBoostLink(text);
-    const proofsMeta = boostUrl ? JSON.stringify({ boost_url: boostUrl }) : (draft.proofs || "[]");
-    await saveDraft(env, user.id, { ...draft, step: "description", destination: normalized, proofs: proofsMeta });
+    await saveDraft(env, user.id, { ...draft, step: "description", destination: normalized, boost_url: boostUrl });
     return askDescription(env, chatId);
   }
   if (draft.step === "description") {
