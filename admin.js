@@ -6,7 +6,7 @@ import {
 
 const OWNER_ID = "8323896060";
 const PAUSE_MS = 100;
-const PROGRESS_EVERY = 50;
+const BATCH_SIZE = 25;
 const bad = message => Response.json({ error: message }, { status: 400 });
 const esc = v => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -126,43 +126,51 @@ async function dismissReport(env, chatId, reportId) {
   if (chatId) await send(env, chatId, `🗑 Report #${reportId} dismissed.`);
 }
 
-// ---------- BROADCAST RUNS (Admin panel) ----------
+// ---------- BROADCAST RUNS (Admin panel, batched) ----------
 
 async function broadcastTargets(env, target, specificId) {
   if (target === "specific") return specificId ? [specificId] : [];
   if (target === "chats") {
-    const rows = await env.DB.prepare(`SELECT chat_id FROM bot_chats WHERE can_post = 1`).all();
-    return (rows.results || []).map(r => r.chat_id);
+    const rows = await env.DB.prepare(`SELECT chat_id FROM bot_chats WHERE can_post = 1 ORDER BY chat_id`).all();
+    return (rows.results || []).map(r => String(r.chat_id));
   }
-  const rows = await env.DB.prepare(`SELECT telegram_id FROM users`).all();
-  return (rows.results || []).map(r => r.telegram_id);
+  const rows = await env.DB.prepare(`SELECT telegram_id FROM users ORDER BY telegram_id`).all();
+  return (rows.results || []).map(r => String(r.telegram_id));
 }
 
-async function runBroadcast(env, runId, target, targets, payload) {
-  let sent = 0, failed = 0, done = 0;
-  for (const t of targets) {
-    const body = payload.photo
-      ? { chat_id: t, photo: payload.photo, caption: payload.text, parse_mode: "HTML" }
-      : { chat_id: t, text: payload.text, parse_mode: "HTML" };
-    const res = await tgCall(env, payload.photo ? "sendPhoto" : "sendMessage", body);
+// Sends one batch of a run, starting at next_index, then saves progress
+async function runBroadcastBatch(env, runId) {
+  const run = await env.DB.prepare(`SELECT id, target, status, done, sent, failed, next_index, payload_text, payload_photo, specific_id FROM broadcast_runs WHERE id = ?`).bind(runId).first();
+  if (!run) return { error: "Run not found" };
+  if (run.status !== "running") return { ok: true, finished: true };
+
+  const targets = await broadcastTargets(env, run.target, run.specific_id || "");
+  const start = Number(run.next_index || 0);
+  const slice = targets.slice(start, start + BATCH_SIZE);
+
+  let sent = Number(run.sent || 0), failed = Number(run.failed || 0), done = Number(run.done || 0);
+  for (const t of slice) {
+    const body = run.payload_photo
+      ? { chat_id: t, photo: run.payload_photo, caption: run.payload_text || "", parse_mode: "HTML" }
+      : { chat_id: t, text: run.payload_text || "", parse_mode: "HTML" };
+    const res = await tgCall(env, run.payload_photo ? "sendPhoto" : "sendMessage", body);
     if (res.ok) sent++;
     else {
       failed++;
-      if (target === "chats") {
-        await env.DB.prepare(`UPDATE bot_chats SET can_post = 0 WHERE chat_id = ?`).bind(String(t)).run();
-      }
+      if (run.target === "chats") await env.DB.prepare(`UPDATE bot_chats SET can_post = 0 WHERE chat_id = ?`).bind(t).run();
     }
     done++;
-    if (done % PROGRESS_EVERY === 0 || done === targets.length) {
-      await env.DB.prepare(`UPDATE broadcast_runs SET done = ?, sent = ?, failed = ? WHERE id = ?`).bind(done, sent, failed, runId).run();
-    }
     await sleep(PAUSE_MS);
   }
-  await env.DB.prepare(`UPDATE broadcast_runs SET status = 'finished', finished_at = ? WHERE id = ?`)
-    .bind(Math.floor(Date.now() / 1000), runId).run();
+
+  const next = start + slice.length;
+  const finished = next >= targets.length;
+  await env.DB.prepare(`UPDATE broadcast_runs SET done = ?, sent = ?, failed = ?, next_index = ?, total = ?, status = ?, finished_at = ? WHERE id = ?`)
+    .bind(done, sent, failed, next, targets.length, finished ? "finished" : "running", finished ? Math.floor(Date.now() / 1000) : null, runId).run();
+  return { ok: true, finished };
 }
 
-async function startBroadcastRun(env, ctx, adminId, request) {
+async function startBroadcastRun(env, adminId, request) {
   const { target, text, photo_id, photo_url, specific_id } = await request.json();
   const photo = photo_id || photo_url || null;
   if (!text && !photo) return bad("Text or image required.");
@@ -171,16 +179,11 @@ async function startBroadcastRun(env, ctx, adminId, request) {
   const targets = await broadcastTargets(env, target, String(specific_id || "").trim());
   if (!targets.length) return bad("No targets found for this choice.");
 
-  const ins = await env.DB.prepare(`INSERT INTO broadcast_runs (target, total, done, sent, failed, status, started_at) VALUES (?, ?, 0, 0, 0, 'running', ?)`)
-    .bind(target, targets.length, Math.floor(Date.now() / 1000)).run();
+  const ins = await env.DB.prepare(`INSERT INTO broadcast_runs (target, total, done, sent, failed, status, started_at, next_index, payload_text, payload_photo, specific_id) VALUES (?, ?, 0, 0, 0, 'running', ?, 0, ?, ?, ?)`)
+    .bind(target, targets.length, Math.floor(Date.now() / 1000), text || "", photo || null, String(specific_id || "").trim() || null).run();
   const runId = ins.meta.last_row_id;
 
   await writeAudit(env, adminId, "broadcast_" + target, "run#" + runId, "", String(targets.length), "Admin panel broadcast");
-
-  const job = runBroadcast(env, runId, target, targets, { text, photo });
-  if (ctx && ctx.waitUntil) ctx.waitUntil(job);
-  else await job;
-
   return Response.json({ ok: true, runId, total: targets.length });
 }
 
@@ -378,7 +381,7 @@ export async function handleAdminApi(request, env, ctx) {
     if (path === "/admin-api/reports/pause" && request.method === "POST") { const { id } = await request.json(); await pauseTaskFromReport(env, null, Number(id)); return Response.json({ ok: true }); }
     if (path === "/admin-api/reports/dismiss" && request.method === "POST") { const { id } = await request.json(); await dismissReport(env, null, Number(id)); return Response.json({ ok: true }); }
 
-    // Broadcast
+    // Broadcast: upload image, start run, send one batch per call, poll status
     if (path === "/admin-api/broadcast/upload-photo" && request.method === "POST") {
       const body = await request.json();
       const base64 = String(body.file_base64 || "");
@@ -399,7 +402,13 @@ export async function handleAdminApi(request, env, ctx) {
       return Response.json({ ok: true, file_id: fileId });
     }
     if (path === "/admin-api/broadcast/start" && request.method === "POST") {
-      return startBroadcastRun(env, ctx, adminId, request);
+      return startBroadcastRun(env, adminId, request);
+    }
+    if (path === "/admin-api/broadcast/batch" && request.method === "POST") {
+      const body = await request.json();
+      const result = await runBroadcastBatch(env, Number(body.runId));
+      if (result.error) return bad(result.error);
+      return Response.json(result);
     }
     if (path === "/admin-api/broadcast/status" && request.method === "GET") {
       return broadcastStatus(env, url.searchParams.get("id"));
