@@ -6,7 +6,7 @@ import { startAdSession, markClientComplete, providerPostback, AD_REWARD, getAdC
 import { 
   startProofUpload, captureProofPhoto, finishProofUpload, 
   listProofTasks, promptProofUpload, receiveProof, 
-  promptReport, receiveReportReason 
+  promptReport, receiveReportReason, handleAdvertiserCallback, receiveRejectReason 
 } from "./verify.js";
 import { handleSupportWebhook } from "./support-webhook.js";
 
@@ -856,6 +856,7 @@ async function handleCallback(env, callback, ctx) {
   if (String(user.id) === OWNER_ID && (data.startsWith("adm_") || data.startsWith("bc_"))) {
     if (await handleAdminCallback(env, chatId, user, data)) return;
   }
+  if (data.startsWith("adv_")) return handleAdvertiserCallback(env, chatId, user, data);
   if (data.startsWith("proof_send_")) return promptProofUpload(env, chatId, user, data.replace("proof_send_", ""));
   if (data.startsWith("proof_report_")) return promptReport(env, chatId, user, data.replace("proof_report_", ""));
   if (data === "check_join") {
@@ -911,6 +912,9 @@ async function handleMessage(env, message) {
 
   if (!message.text) return;
   const text = message.text.trim();
+
+  const rejectDraftAdv = await getDraft(env, user.id);
+  if (rejectDraftAdv && rejectDraftAdv.step === "reject_reason") return receiveRejectReason(env, chatId, user, rejectDraftAdv, text);
 
   const reportDraft = await env.DB.prepare(`SELECT * FROM user_report_drafts WHERE telegram_id = ?`).bind(String(user.id)).first();
   if (reportDraft && text.length > 0) return receiveReportReason(env, chatId, user, text);
