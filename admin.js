@@ -61,12 +61,13 @@ async function scalar(env, sql) {
 
 async function approveSubmission(env, submissionId, { adminChatId = null } = {}) {
   const row = await env.DB.prepare(`SELECT s.id, s.task_id, s.telegram_id, s.status, t.reward, t.title, t.campaign_id, c.status AS campaign_status, c.advertiser_id FROM task_submissions s JOIN tasks t ON t.id = s.task_id JOIN campaigns c ON c.id = t.campaign_id WHERE s.id = ?`).bind(submissionId).first();
-  if (!row || row.status !== "pending") return { ok: false };
+  if (!row || !["pending", "pending_admin", "escalated"].includes(row.status)) return { ok: false };
   if (row.campaign_status !== "active") {
     await env.DB.prepare(`UPDATE task_submissions SET status = 'rejected', admin_note = 'Campaign inactive', reviewed_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(submissionId).run();
     return { ok: false };
   }
-  const claim = await env.DB.prepare(`UPDATE task_submissions SET status = 'credited', reviewed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'`).bind(submissionId).run();
+  const prevStatus = row.status;
+  const claim = await env.DB.prepare(`UPDATE task_submissions SET status = 'credited', reviewed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = ?`).bind(submissionId, prevStatus).run();
   if (!claim.meta || claim.meta.changes !== 1) return { ok: false };
   const uid = String(row.telegram_id); const reward = Number(row.reward);
   const spend = await env.DB.prepare(`UPDATE campaign_reserves SET spent = spent + ? WHERE campaign_id = ? AND status = 'active' AND spent + ? <= reserved`).bind(reward, row.campaign_id, reward).run();
@@ -95,7 +96,7 @@ async function approveSubmission(env, submissionId, { adminChatId = null } = {})
 }
 
 async function rejectSubmission(env, submissionId, reason, { adminChatId = null } = {}) {
-  const claim = await env.DB.prepare(`UPDATE task_submissions SET status = 'rejected', admin_note = ?, reviewed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'`).bind(reason, submissionId).run();
+  const claim = await env.DB.prepare(`UPDATE task_submissions SET status = 'rejected', admin_note = ?, reviewed_at = CURRENT_TIMESTAMP WHERE id = ? AND status IN ('pending', 'pending_admin', 'escalated')`).bind(reason, submissionId).run();
   if (!claim.meta || claim.meta.changes !== 1) return { ok: false };
   const row = await env.DB.prepare(`SELECT telegram_id, task_id FROM task_submissions WHERE id = ?`).bind(submissionId).first();
   if (row) await send(env, String(row.telegram_id), `❌ Your submission for task #${row.task_id} was rejected.\n\n<b>Reason:</b> ${esc(reason)}`);
@@ -103,10 +104,15 @@ async function rejectSubmission(env, submissionId, reason, { adminChatId = null 
   return { ok: true };
 }
 
+// No auto-credit for any proof. Advertiser-pending proofs past 24h are escalated to admin.
 export async function sweepExpiredSubmissions(env) {
   const now = Math.floor(Date.now() / 1000);
-  const rows = await env.DB.prepare(`SELECT id FROM task_submissions WHERE status = 'pending' AND review_due_at <= ? ORDER BY id ASC LIMIT 50`).bind(now).all();
-  for (const r of rows.results || []) { try { await approveSubmission(env, r.id); } catch (err) {} }
+  const rows = await env.DB.prepare(`SELECT id FROM task_submissions WHERE status = 'pending_advertiser' AND advertiser_due_at IS NOT NULL AND advertiser_due_at <= ? ORDER BY id ASC LIMIT 50`).bind(now).all();
+  for (const r of rows.results || []) {
+    try {
+      await env.DB.prepare(`UPDATE task_submissions SET status = 'escalated', escalated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending_advertiser'`).bind(r.id).run();
+    } catch (err) {}
+  }
 }
 
 async function pauseTaskFromReport(env, chatId, reportId) {
@@ -310,7 +316,7 @@ export async function handleAdminApi(request, env, ctx) {
         activeUsers: await scalar(env, "SELECT COUNT(*) FROM users WHERE status = 'active'"),
         suspendedUsers: await scalar(env, "SELECT COUNT(*) FROM users WHERE status = 'suspended'"),
         activeCampaigns: await scalar(env, "SELECT COUNT(*) FROM campaigns WHERE status = 'active'"),
-        pendingSubmissions: await scalar(env, "SELECT COUNT(*) FROM task_submissions WHERE status = 'pending'"),
+        pendingSubmissions: await scalar(env, "SELECT COUNT(*) FROM task_submissions WHERE status IN ('pending', 'pending_admin', 'escalated')"),
         openReports: await scalar(env, "SELECT COUNT(*) FROM task_reports WHERE status = 'open'"),
         openTickets: await scalar(env, "SELECT COUNT(*) FROM support_tickets WHERE status = 'open'")
       });
@@ -369,7 +375,7 @@ export async function handleAdminApi(request, env, ctx) {
     }
     if (path === "/admin-api/submissions" && request.method === "GET") {
       const status = url.searchParams.get("status") || "pending";
-      const rows = await env.DB.prepare(`SELECT s.id, s.task_id, s.telegram_id, s.status, t.title, t.reward FROM task_submissions s JOIN tasks t ON t.id = s.task_id WHERE s.status = ? ORDER BY s.id DESC LIMIT 50`).bind(status).all();
+      const rows = await env.DB.prepare(`SELECT s.id, s.task_id, s.telegram_id, s.status, s.proof_file_id, s.escalated_at, t.title, t.reward FROM task_submissions s JOIN tasks t ON t.id = s.task_id WHERE s.status = ? ORDER BY s.id DESC LIMIT 50`).bind(status).all();
       return Response.json({ results: rows.results || [] });
     }
     if (path === "/admin-api/submissions/approve" && request.method === "POST") { const { id } = await request.json(); await approveSubmission(env, Number(id)); return Response.json({ ok: true }); }
