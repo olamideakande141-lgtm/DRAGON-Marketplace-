@@ -2,6 +2,7 @@
 const ADVERTISER_WINDOW_HOURS = 24;
 const ADVERTISER_WINDOW_SEC = ADVERTISER_WINDOW_HOURS * 3600;
 const OWNER_CHAT = "8323896060";
+const REACTION_HOLD_MS = 10000;
 
 function esc(v) { return String(v ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
 
@@ -116,8 +117,20 @@ export async function promptProofUpload(env, chatId, user, taskId) {
     { inline_keyboard: [[{ text: "✖️ Cancel", callback_data: "earn_back" }]] });
 }
 
+// Shows the hourglass, waits 10 seconds in the background, then sends the completion message.
+async function sendReactionCompletion(env, chatId, subId, taskId) {
+  const loading = await tg(env, "sendMessage", { chat_id: chatId, text: "⌛" });
+  await new Promise(r => setTimeout(r, REACTION_HOLD_MS));
+  if (loading?.result?.message_id) {
+    await tg(env, "deleteMessage", { chat_id: chatId, message_id: loading.result.message_id });
+  }
+  return send(env, chatId,
+    `✅ Completion №${subId} has been sent to the author for review.\n` +
+    `If it is not reviewed within 24 hours, it will be escalated to admin.`);
+}
+
 // User sends screenshot. Stored as pending_advertiser; no auto-credit.
-export async function receiveProof(env, chatId, user, taskId, photo) {
+export async function receiveProof(env, chatId, user, taskId, photo, ctx) {
   const uid = String(user.id);
   const task = await env.DB.prepare(`SELECT t.*, c.advertiser_id, c.campaign_type FROM tasks t JOIN campaigns c ON c.id = t.campaign_id WHERE t.id = ? AND t.status = 'active'`).bind(taskId).first();
   if (!task) return send(env, chatId, "❌ Task unavailable.");
@@ -145,6 +158,13 @@ export async function receiveProof(env, chatId, user, taskId, photo) {
     { inline_keyboard: buttons });
   await tg(env, "sendPhoto", { chat_id: task.advertiser_id, photo: photo.file_id, caption: `Proof for task #${taskId}` });
 
+  if (isReaction) {
+    const work = sendReactionCompletion(env, chatId, sub.id, taskId);
+    if (ctx) ctx.waitUntil(work);
+    else await work;
+    return;
+  }
+
   return send(env, chatId, "✅ Proof received. The advertiser has 24 hours to review it. Nothing is paid until they approve.");
 }
 
@@ -166,7 +186,6 @@ export async function receiveReportReason(env, chatId, user, text) {
 }
 
 // Advertiser buttons: adv_pay_ID, adv_submit_ID, adv_reject_ID
-// Call from worker.js callback routing when data starts with "adv_"
 export async function handleAdvertiserCallback(env, chatId, user, data) {
   const m = data.match(/^adv_(pay|submit|reject)_(\d+)$/);
   if (!m) return false;
@@ -197,7 +216,6 @@ export async function handleAdvertiserCallback(env, chatId, user, data) {
     return true;
   }
 
-  // pay: credit from reserve, same pattern as other paid tasks
   const claim = await env.DB.prepare(`UPDATE task_submissions SET status = 'credited', reviewed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending_advertiser'`).bind(subId).run();
   if (!claim.meta || claim.meta.changes !== 1) return send(env, chatId, "Already handled.") && true;
 
