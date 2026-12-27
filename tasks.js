@@ -66,7 +66,7 @@ async function liveTasks(env, kind) {
   }
 
   const rows = await env.DB.prepare(`
-    SELECT t.id, t.title, t.chat_username, t.reward, t.kind, t.message_id
+    SELECT t.id, t.title, t.chat_username, t.reward, t.kind, t.message_id, t.display_url
     FROM tasks t
     JOIN campaigns c ON c.id = t.campaign_id
     JOIN campaign_reserves r ON r.campaign_id = c.id
@@ -265,9 +265,10 @@ export async function showCategory(env, chatId, user, key) {
   const keyboard = {
     inline_keyboard: [
       ...tasks.flatMap(t => {
-        const url = t.kind === "reaction" && t.message_id
-          ? `https://t.me/${t.chat_username}/${t.message_id}`
-          : `https://t.me/${t.chat_username}`;
+        let url;
+        if (t.display_url) url = t.display_url;
+        else if (t.kind === "reaction" && t.message_id) url = `https://t.me/${t.chat_username}/${t.message_id}`;
+        else url = `https://t.me/${t.chat_username}`;
 
         return [
           [{ text: `+${fmt(t.reward)} | ${t.title}`, url }],
