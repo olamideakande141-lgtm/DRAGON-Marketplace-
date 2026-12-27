@@ -360,8 +360,8 @@ function validateDestination(type, raw) {
   let text = String(raw || "").trim();
   text = text.split('?')[0];
   if (type === "channel" || type === "group" || type === "premium7" || type === "premium30") {
-    text = text.replace(/^(?:https:\/\/)?t\.me\/boost\//i, "https://t.me/");
-    const m = text.match(/^(?:https:\/\/)?t\.me\/([A-Za-z][A-Za-z0-9_]{4,})$|^@([A-Za-z][A-Za-z0-9_]{4,})$/i);
+    text = text.replace(/^(?:https?:\/\/)?(?:www\.)?t\.me\/boost\//i, "https://t.me/");
+    const m = text.match(/^(?:https?:\/\/)?(?:www\.)?t\.me\/([A-Za-z][A-Za-z0-9_]{4,})$|^@([A-Za-z][A-Za-z0-9_]{4,})$/i);
     return m ? "https://t.me/" + (m[1] || m[2]) : null;
   }
   if (type === "bot") {
@@ -488,7 +488,8 @@ async function showTaskDetail(env, chatId, user, campaignId, note = "") {
   const done = c.unit_price ? Math.floor(Number(c.spent) / Number(c.unit_price)) : 0;
   const statusIcon = c.status === 'active' ? '▶️ In Progress' : c.status === 'paused' ? '⏸ Paused' : c.status === 'completed' ? '✅ Finished' : '❌ Cancelled';
   const unitLabel = c.campaign_type === 'views' ? 'post views' : c.campaign_type === 'reactions' ? 'reactions' : c.campaign_type === 'bot' ? 'bot starts' : c.campaign_type === 'miniapp' ? 'mini app actions' : c.campaign_type === 'premium7' ? 'Premium 7d' : c.campaign_type === 'premium30' ? 'Premium 30d' : 'members';
-  const postUrl = c.destination.startsWith('http') ? c.destination : 'https://t.me/' + String(c.destination).replace(/^@/, '');
+  const taskDisplay = await env.DB.prepare(`SELECT display_url FROM tasks WHERE campaign_id = ? LIMIT 1`).bind(c.id).first();
+  const postUrl = (taskDisplay?.display_url) || (c.destination.startsWith('http') ? c.destination : 'https://t.me/' + String(c.destination).replace(/^@/, ''));
   let text = (note ? note + "\n\n" : "") + `📋 <b>Task #${c.id}</b>\nStatus: ${statusIcon}\n• ${fmt(c.quantity)} ${unitLabel}\n• Reward: ${fmt(c.unit_price)} DRAGON/unit\n• Completed: ${fmt(done)}/${fmt(c.quantity)}\n\n🔗 ${esc(c.destination)}`;
   const buttons = [[{ text: "↗️ Show post", url: postUrl }]];
   if (c.status === 'active') {
@@ -609,7 +610,8 @@ async function createCampaign(env, chatId, user) {
     else if (d.campaign_type === "premium7") { taskTitle = "⚡ Premium @" + username + " (7d)"; taskKind = "join"; }
     else if (d.campaign_type === "premium30") { taskTitle = "⚡ Premium @" + username + " (30d)"; taskKind = "join"; }
     else { taskTitle = "Join @" + username; taskKind = "join"; }
-    const taskResult = await env.DB.prepare(`INSERT INTO tasks (title, chat_username, reward, status, kind, campaign_id, message_id, adv_msg_id, created_at) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, CURRENT_TIMESTAMP)`).bind(taskTitle, username, info.unit, taskKind, campaignId, postId ? Number(postId) : null, advMsgId).run();
+    const displayUrl = /\/boost\//i.test(d.destination) ? String(d.destination) : (d.destination || null);
+    const taskResult = await env.DB.prepare(`INSERT INTO tasks (title, chat_username, reward, status, kind, campaign_id, message_id, adv_msg_id, display_url, created_at) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`).bind(taskTitle, username, info.unit, taskKind, campaignId, postId ? Number(postId) : null, advMsgId, displayUrl).run();
     taskId = taskResult.meta.last_row_id;
     const steps = [
       env.DB.prepare(`INSERT INTO campaign_reserves (campaign_id, advertiser_id, reserved, spent, status, created_at) VALUES (?, ?, ?, 0, 'active', CURRENT_TIMESTAMP)`).bind(campaignId, id, total),
