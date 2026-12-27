@@ -1039,6 +1039,7 @@ export default {
       const secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
       if (!env.WEBHOOK_SECRET || secret !== env.WEBHOOK_SECRET) return new Response("Unauthorized", { status: 401 });
       const update = await request.json();
+      console.log("UPDATE KEYS", Object.keys(update).join(","), "CHAT", JSON.stringify(update.my_chat_member?.chat || null));
       try {
         if (update.message) await handleMessage(env, update.message);
         if (update.callback_query) await handleCallback(env, update.callback_query, ctx);
