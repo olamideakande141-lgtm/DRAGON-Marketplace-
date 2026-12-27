@@ -37,6 +37,7 @@
   .status-open { background: rgba(245,158,11,.2); color: #fbbf24; }
   .status-replied { background: rgba(59,130,246,.2); color: #60a5fa; }
   .status-closed { background: rgba(148,163,184,.2); color: #94a3b8; }
+  .status-escalated { background: rgba(239,68,68,.2); color: #f87171; }
   .user-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
   .user-name { font-weight: 700; font-size: 15px; }
   .user-username { color: var(--muted); font-size: 12px; font-weight: 400; }
@@ -74,6 +75,8 @@
   .ticket-msg.out { background: rgba(59,130,246,.15); border: 1px solid rgba(59,130,246,.4); margin-left: 20px; }
   .ticket-msg img { max-width: 100%; border-radius: 8px; margin-top: 6px; }
   .ticket-msg .meta { font-size: 10px; color: var(--muted); margin-top: 4px; }
+  .proof-img { width: 100%; max-height: 260px; object-fit: contain; border-radius: 8px; margin: 8px 0; background: var(--bg); }
+  .proof-label { font-size: 12px; color: #fbbf24; margin-top: 6px; font-weight: 700; }
 </style>
 </head>
 <body>
@@ -100,7 +103,14 @@
 </div>
 
 <div id="tab-submissions" class="hidden">
-  <h3 style="font-size:16px;">Pending Proofs</h3>
+  <h3 style="font-size:16px;">Proofs for Review</h3>
+  <div class="flex" style="margin-bottom:10px;">
+    <select id="proof-status" onchange="loadSubmissions()" style="flex:1;">
+      <option value="escalated">Escalated (advertiser did not review)</option>
+      <option value="pending_admin">Submitted by advertiser</option>
+      <option value="pending">Pending (legacy)</option>
+    </select>
+  </div>
   <div id="submissions-list"></div>
 </div>
 
@@ -307,15 +317,29 @@ async function loadDash() {
 
 async function loadSubmissions() {
   const list = document.getElementById('submissions-list');
+  const status = document.getElementById('proof-status').value;
   list.innerHTML = 'Loading...';
   try {
-    const d = await api('/admin-api/submissions?status=pending');
-    if (!d.results?.length) { list.innerHTML = '<p style="text-align:center;color:#94a3b8;">No pending proofs.</p>'; return; }
-    list.innerHTML = d.results.map(s => `<div class="card"><b>Task #${s.task_id}:</b> ${s.title} (${s.reward} DRAGON)<div style="font-size:12px;color:#94a3b8;margin:4px 0;">User: ${s.telegram_id}</div><div class="flex" style="margin-top:8px;"><button class="btn-green btn-sm" onclick="approveSub(${s.id})">Approve</button><button class="btn-red btn-sm" onclick="rejectSub(${s.id})">Reject</button></div></div>`).join('');
+    const d = await api('/admin-api/submissions?status=' + encodeURIComponent(status));
+    if (!d.results?.length) { list.innerHTML = '<p style="text-align:center;color:#94a3b8;">No proofs in this list.</p>'; return; }
+    list.innerHTML = d.results.map(s => {
+      const img = s.proof_file_id ? `<img class="proof-img" src="/admin-api/file?file_id=${encodeURIComponent(s.proof_file_id)}" onerror="this.style.display='none'">` : '';
+      const label = s.status === 'escalated' ? `<div class="proof-label">⚠️ Advertiser did not review (escalated ${fmtDate(s.escalated_at)})</div>` : '';
+      return `<div class="card">
+        <div class="user-name">Task #${s.task_id}: ${esc(s.title)} (${Number(s.reward).toLocaleString()} DRAGON)</div>
+        <div class="user-meta">User: ${esc(s.telegram_id)} · <span class="status-badge status-${s.status}">${esc(s.status)}</span></div>
+        ${label}
+        ${img}
+        <div class="flex" style="margin-top:8px;">
+          <button class="btn-green btn-sm" onclick="approveSub(${s.id})">Approve &amp; Pay</button>
+          <button class="btn-red btn-sm" onclick="rejectSub(${s.id})">Reject</button>
+        </div>
+      </div>`;
+    }).join('');
   } catch(e) { list.innerHTML = 'Error: ' + e.message; }
 }
-async function approveSub(id) { if (!confirm("Approve?")) return; try { await api('/admin-api/submissions/approve', { id }); loadSubmissions(); } catch(e) { alert(e.message); } }
-async function rejectSub(id) { const reason = prompt("Rejection reason:"); if (!reason) return; try { await api('/admin-api/submissions/reject', { id, reason }); loadSubmissions(); } catch(e) { alert(e.message); } }
+async function approveSub(id) { if (!confirm("Approve and pay from the campaign reserve?")) return; try { await api('/admin-api/submissions/approve', { id }); loadSubmissions(); loadDash(); } catch(e) { alert(e.message); } }
+async function rejectSub(id) { const reason = prompt("Rejection reason (min 3 characters):"); if (!reason || reason.trim().length < 3) return; try { await api('/admin-api/submissions/reject', { id, reason: reason.trim() }); loadSubmissions(); loadDash(); } catch(e) { alert(e.message); } }
 
 async function loadReports() {
   const list = document.getElementById('reports-list');
@@ -612,7 +636,6 @@ async function sendBroadcast() {
   finally { btn.disabled = false; }
 }
 
-// Calls one batch at a time until the run is finished, then shows progress
 async function runBroadcastToEnd(runId) {
   const status = document.getElementById('bc-status');
   const counts = document.getElementById('bc-counts');
