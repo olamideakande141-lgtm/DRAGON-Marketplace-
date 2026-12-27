@@ -379,6 +379,13 @@ function validateDestination(type, raw) {
   return null;
 }
 
+// Returns the original boost link (e.g. https://t.me/boost/name) if the raw text had one, else null
+function rawBoostLink(raw) {
+  const t = String(raw || "").trim().split('?')[0];
+  const m = t.match(/^(?:https?:\/\/)?(?:www\.)?t\.me\/boost\/([A-Za-z][A-Za-z0-9_]{4,})$/i);
+  return m ? "https://t.me/boost/" + m[1] : null;
+}
+
 function usernameFromDestination(destination) {
   const m = String(destination || "").match(/t\.me\/([A-Za-z0-9_]+)/i);
   return m ? m[1] : null;
@@ -610,7 +617,9 @@ async function createCampaign(env, chatId, user) {
     else if (d.campaign_type === "premium7") { taskTitle = "⚡ Premium @" + username + " (7d)"; taskKind = "join"; }
     else if (d.campaign_type === "premium30") { taskTitle = "⚡ Premium @" + username + " (30d)"; taskKind = "join"; }
     else { taskTitle = "Join @" + username; taskKind = "join"; }
-    const displayUrl = /\/boost\//i.test(d.destination) ? String(d.destination) : (d.destination || null);
+    let boostRaw = null;
+    try { boostRaw = JSON.parse(d.proofs || "{}").boost_url || null; } catch {}
+    const displayUrl = boostRaw || d.destination || null;
     const taskResult = await env.DB.prepare(`INSERT INTO tasks (title, chat_username, reward, status, kind, campaign_id, message_id, adv_msg_id, display_url, created_at) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`).bind(taskTitle, username, info.unit, taskKind, campaignId, postId ? Number(postId) : null, advMsgId, displayUrl).run();
     taskId = taskResult.meta.last_row_id;
     const steps = [
@@ -740,7 +749,9 @@ async function handleDraftText(env, chatId, user, draft, text) {
     } else if (draft.campaign_type !== "bot" && draft.campaign_type !== "miniapp") {
       if (!(await botIsAdminIn(env, normalized))) return sendMessage(env, chatId, `⚠️ <b>Admin Access Required</b>\n\nAdd <b>@dragon_promotion_bot</b> as admin.`, cancelKeyboard());
     }
-    await saveDraft(env, user.id, { ...draft, step: "description", destination: normalized });
+    const boostUrl = rawBoostLink(text);
+    const proofsMeta = boostUrl ? JSON.stringify({ boost_url: boostUrl }) : (draft.proofs || "[]");
+    await saveDraft(env, user.id, { ...draft, step: "description", destination: normalized, proofs: proofsMeta });
     return askDescription(env, chatId);
   }
   if (draft.step === "description") {
