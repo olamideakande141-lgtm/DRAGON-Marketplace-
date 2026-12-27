@@ -141,9 +141,9 @@ export async function receiveProof(env, chatId, user, taskId, photo, ctx) {
 
   const due = Math.floor(Date.now() / 1000) + ADVERTISER_WINDOW_SEC;
   await env.DB.prepare(`
-    INSERT INTO task_submissions (task_id, campaign_id, telegram_id, proof_file_id, status, advertiser_due_at)
-    VALUES (?, ?, ?, ?, 'pending_advertiser', ?)
-  `).bind(taskId, task.campaign_id, uid, photo.file_id, due).run();
+    INSERT INTO task_submissions (task_id, campaign_id, telegram_id, proof_file_id, status, advertiser_due_at, review_due_at)
+    VALUES (?, ?, ?, ?, 'pending_advertiser', ?, ?)
+  `).bind(taskId, task.campaign_id, uid, photo.file_id, due, due).run();
 
   await env.DB.prepare(`DELETE FROM proof_upload_drafts WHERE telegram_id = ?`).bind(uid).run();
 
