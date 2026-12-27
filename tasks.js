@@ -102,6 +102,12 @@ async function openReactionsFor(env, tasks, user) {
       SELECT 1 FROM task_claims WHERE task_id = ? AND telegram_id = ?
     `).bind(t.id, String(user.id)).first();
     if (done) continue;
+
+    const sub = await env.DB.prepare(`
+      SELECT 1 FROM task_submissions WHERE task_id = ? AND telegram_id = ?
+    `).bind(t.id, String(user.id)).first();
+    if (sub) continue;
+
     open.push(t);
   }
   return open;
@@ -244,7 +250,7 @@ export async function showCategory(env, chatId, user, key) {
 
   if (key === "reactions") {
     tasks = await openReactionsFor(env, await liveTasks(env, "reaction"), user);
-    intro = "1. Tap the post and react to it with a normal (not anonymous) reaction.\n2. Come back and tap ✅ Check.";
+    intro = "1. Tap the post and react to it with a normal (not anonymous) reaction.\n2. Come back, tap 📸 Send Proof, and send a screenshot showing your reaction.";
   } else if (key === "boost") {
     tasks = await openTasksFor(env, await liveTasks(env, "boost"), user);
     intro = "⭐ <b>Premium Boost</b>\n1. Tap the channel and join.\n2. Come back and tap ✅ Check.\n\nYou must stay in the channel for the required 7 or 30 days.";
@@ -270,10 +276,14 @@ export async function showCategory(env, chatId, user, key) {
         else if (t.kind === "reaction" && t.message_id) url = `https://t.me/${t.chat_username}/${t.message_id}`;
         else url = `https://t.me/${t.chat_username}`;
 
+        const actionButton = t.kind === "reaction"
+          ? { text: "📸 Send Proof", callback_data: `proof_send_${t.id}` }
+          : { text: "✅ Check", callback_data: `task_check_${t.id}` };
+
         return [
           [{ text: `+${fmt(t.reward)} | ${t.title}`, url }],
           [
-            { text: "✅ Check", callback_data: `task_check_${t.id}` },
+            actionButton,
             { text: "🚩 Report", callback_data: `proof_report_${t.id}` }
           ]
         ];
@@ -335,19 +345,7 @@ export async function checkTask(env, chatId, user, taskId) {
   }
 
   if (t.kind === "reaction") {
-    const reacted = await env.DB.prepare(`
-      SELECT 1 FROM reaction_events
-      WHERE chat_username = ? AND message_id = ? AND telegram_id = ?
-    `).bind(t.chat_username, t.message_id, userId).first();
-
-    if (!reacted) {
-      return send(
-        env,
-        chatId,
-        "❌ We have not seen your reaction yet. Open the post, react to it, wait a few seconds, then tap Check again.\n\nAnonymous reactions cannot be verified.",
-        { inline_keyboard: [[{ text: "🚩 Report This Task", callback_data: `proof_report_${t.id}` }]] }
-      );
-    }
+    return send(env, chatId, "📸 For reactions, tap <b>Send Proof</b> and send a screenshot showing your reaction.");
   } else {
     const member = await membership(env, t.chat_username, user.id);
 
