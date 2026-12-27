@@ -499,6 +499,13 @@ async function showTaskDetail(env, chatId, user, campaignId, note = "") {
   const postUrl = (taskDisplay?.display_url) || (c.destination.startsWith('http') ? c.destination : 'https://t.me/' + String(c.destination).replace(/^@/, ''));
   let text = (note ? note + "\n\n" : "") + `📋 <b>Task #${c.id}</b>\nStatus: ${statusIcon}\n• ${fmt(c.quantity)} ${unitLabel}\n• Reward: ${fmt(c.unit_price)} DRAGON/unit\n• Completed: ${fmt(done)}/${fmt(c.quantity)}\n\n🔗 ${esc(c.destination)}`;
   const buttons = [[{ text: "↗️ Show post", url: postUrl }]];
+  const isJoinType = c.campaign_type === 'channel' || c.campaign_type === 'group' || c.campaign_type === 'premium7' || c.campaign_type === 'premium30';
+  const isProofType = c.campaign_type === 'bot' || c.campaign_type === 'miniapp' || c.campaign_type === 'reactions';
+  if (isJoinType) {
+    buttons.push([{ text: "👥 Audience: Coming soon", callback_data: `promo_audience_${c.id}` }]);
+    buttons.push([{ text: "👤 Account type", callback_data: `promo_acctype_${c.id}` }]);
+  }
+  if (isProofType) buttons.push([{ text: "🔎 Check completions", callback_data: `promo_checkcomp_${c.id}` }]);
   if (c.status === 'active') {
     buttons.push([{ text: "➕ Add Execution", callback_data: `promo_add_funds_${c.id}` }]);
     buttons.push([{ text: "⏸ Pause", callback_data: `promo_pause_${c.id}` }, { text: "🗑 Delete", callback_data: `promo_delete_${c.id}` }]);
@@ -508,6 +515,37 @@ async function showTaskDetail(env, chatId, user, campaignId, note = "") {
   }
   buttons.push([{ text: "⬅️ Back", callback_data: "promo_mytasks" }]);
   return sendMessage(env, chatId, text, { inline_keyboard: buttons });
+}
+
+async function showAccountTypeMenu(env, chatId, campaignId) {
+  return sendMessage(env, chatId, "👤 <b>Account type</b>", { inline_keyboard: [
+    [{ text: "1 All users", callback_data: `promo_acctype_set_${campaignId}` }],
+    [{ text: "2 Telegram Premium only", callback_data: `promo_acctype_set_${campaignId}` }],
+    [{ text: "⬅️ Back", callback_data: `promo_task_${campaignId}` }]
+  ]});
+}
+
+// Lists proofs still waiting for the advertiser (pending_advertiser) for one task
+async function showCheckCompletions(env, chatId, user, campaignId) {
+  const id = String(user.id);
+  const camp = await env.DB.prepare(`SELECT id, campaign_type FROM campaigns WHERE id = ? AND advertiser_id = ?`).bind(Number(campaignId), id).first();
+  if (!camp) return sendMessage(env, chatId, "❌ Task not found.");
+  const isReaction = camp.campaign_type === "reactions";
+  const rows = await env.DB.prepare(`
+    SELECT s.id, s.telegram_id, s.proof_file_id, s.task_id
+    FROM task_submissions s JOIN tasks t ON t.id = s.task_id
+    WHERE t.campaign_id = ? AND s.status = 'pending_advertiser'
+    ORDER BY s.id ASC LIMIT 20
+  `).bind(camp.id).all();
+  const list = rows.results || [];
+  if (!list.length) return sendMessage(env, chatId, "No completions waiting for your review.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: `promo_task_${camp.id}` }]] });
+  for (const s of list) {
+    const buttons = isReaction
+      ? [[{ text: "✅ Pay", callback_data: `adv_pay_${s.id}` }], [{ text: "❌ Reject", callback_data: `adv_reject_${s.id}` }]]
+      : [[{ text: "✅ Pay", callback_data: `adv_pay_${s.id}` }], [{ text: "📤 Submit to review", callback_data: `adv_submit_${s.id}` }]];
+    await telegram(env, "sendPhoto", { chat_id: chatId, photo: s.proof_file_id, caption: `Completion №${s.id} · user <code>${s.telegram_id}</code>`, parse_mode: "HTML", reply_markup: { inline_keyboard: buttons } });
+  }
+  return sendMessage(env, chatId, "Review the completions above.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: `promo_task_${camp.id}` }]] });
 }
 
 async function pauseCampaign(env, chatId, user, campaignId) {
@@ -671,6 +709,10 @@ async function handlePromoCallback(env, chatId, user, data) {
   if (data === "promo_list_views") return showTaskList(env, chatId, user, 'active', 'view');
   if (data === "promo_list_bots") return showTaskList(env, chatId, user, 'active', 'bot');
   if (data === "promo_list_joins") return showTaskList(env, chatId, user, 'active', 'join');
+  if (data.startsWith("promo_audience_")) return sendMessage(env, chatId, "👥 <b>Audience</b>\n\nComing soon.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: `promo_task_${data.replace("promo_audience_", "")}` }]] });
+  if (data.startsWith("promo_acctype_set_")) return sendMessage(env, chatId, "👤 <b>Account type</b>\n\nComing soon.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promo_mytasks" }]] });
+  if (data.startsWith("promo_acctype_")) return showAccountTypeMenu(env, chatId, data.replace("promo_acctype_", ""));
+  if (data.startsWith("promo_checkcomp_")) return showCheckCompletions(env, chatId, user, data.replace("promo_checkcomp_", ""));
   if (data.startsWith("promo_task_")) return showTaskDetail(env, chatId, user, data.replace("promo_task_", ""));
   if (data.startsWith("promo_pause_")) return pauseCampaign(env, chatId, user, data.replace("promo_pause_", ""));
   if (data.startsWith("promo_resume_")) return resumeCampaign(env, chatId, user, data.replace("promo_resume_", ""));
