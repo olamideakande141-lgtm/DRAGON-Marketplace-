@@ -891,7 +891,7 @@ async function handleCallback(env, callback, ctx) {
   return handleAction(env, chatId, user, data);
 }
 
-async function handleMessage(env, message) {
+async function handleMessage(env, message, ctx) {
   const chatId = message.chat.id;
   const user = message.from;
   if (!user) return;
@@ -917,7 +917,7 @@ async function handleMessage(env, message) {
     const campaignDraft = await getDraft(env, uid);
     if (campaignDraft && campaignDraft.step === "proof_upload") return captureProofPhoto(env, chatId, user, campaignDraft, photo);
     const proofDraft = await env.DB.prepare(`SELECT * FROM proof_upload_drafts WHERE telegram_id = ?`).bind(uid).first();
-    if (proofDraft && Number(proofDraft.task_id) > 0) return receiveProof(env, chatId, user, Number(proofDraft.task_id), photo);
+    if (proofDraft && Number(proofDraft.task_id) > 0) return receiveProof(env, chatId, user, Number(proofDraft.task_id), photo, ctx);
     return;
   }
 
@@ -1056,7 +1056,7 @@ export default {
       const update = await request.json();
       console.log("UPDATE KEYS", Object.keys(update).join(","), "CHAT", JSON.stringify(update.my_chat_member?.chat || null));
       try {
-        if (update.message) await handleMessage(env, update.message);
+        if (update.message) await handleMessage(env, update.message, ctx);
         if (update.callback_query) await handleCallback(env, update.callback_query, ctx);
         if (update.message_reaction) await recordReaction(env, update.message_reaction);
         if (update.my_chat_member) await recordChatMember(env, update.my_chat_member);
