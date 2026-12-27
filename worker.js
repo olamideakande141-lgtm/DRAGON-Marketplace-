@@ -444,21 +444,29 @@ async function showPremiumBoostChoice(env, chatId) {
     ]});
 }
 
+// Manage tasks: one button per active or paused task, with its own type emoji
 async function showMyTasksMenu(env, chatId, user) {
   const id = String(user.id); const balance = await getBalance(env, id);
-  const viewsStats = await env.DB.prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(c.total_cost),0) AS budget FROM campaigns c WHERE c.advertiser_id = ? AND c.campaign_type = 'views' AND c.status = 'active'`).bind(id).first();
-  const botStats = await env.DB.prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(c.total_cost),0) AS budget FROM campaigns c WHERE c.advertiser_id = ? AND c.campaign_type IN ('bot','miniapp') AND c.status = 'active'`).bind(id).first();
-  const joinStats = await env.DB.prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(c.total_cost),0) AS budget FROM campaigns c WHERE c.advertiser_id = ? AND c.campaign_type IN ('channel','group','reactions','premium7','premium30') AND c.status = 'active'`).bind(id).first();
+  const taskRows = await env.DB.prepare(`
+    SELECT c.id, c.campaign_type, c.quantity, c.unit_price, c.total_cost, c.status, COALESCE(r.spent, 0) AS spent
+    FROM campaigns c LEFT JOIN campaign_reserves r ON r.campaign_id = c.id
+    WHERE c.advertiser_id = ? AND c.status IN ('active', 'paused')
+    ORDER BY c.id DESC LIMIT 30
+  `).bind(id).all();
+  const list = taskRows.results || [];
   const rows = [];
-  if (Number(viewsStats?.cnt) > 0) rows.push([{ text: `▶️ 👁 ${fmt(viewsStats.cnt)} - ${fmt(viewsStats.budget)} 💰`, callback_data: "promo_list_views" }]);
-  if (Number(botStats?.cnt) > 0) rows.push([{ text: `🏁 ⚡ ${fmt(botStats.cnt)} - ${fmt(botStats.budget)} 💰`, callback_data: "promo_list_bots" }]);
-  if (Number(joinStats?.cnt) > 0) rows.push([{ text: `🏁 📢 ${fmt(joinStats.cnt)} - ${fmt(joinStats.budget)} 💰`, callback_data: "promo_list_joins" }]);
+  for (const c of list) {
+    const done = c.unit_price ? Math.floor(Number(c.spent) / Number(c.unit_price)) : 0;
+    const typeIcon = c.campaign_type === 'views' ? '👁' : c.campaign_type === 'reactions' ? '❤️' : c.campaign_type === 'bot' ? '🤖' : c.campaign_type === 'miniapp' ? '🧩' : (c.campaign_type === 'premium7' || c.campaign_type === 'premium30') ? '⚡' : '📢';
+    const st = c.status === 'active' ? '▶️' : '⏸';
+    rows.push([{ text: `${st} #${c.id} ${typeIcon} ${fmt(done)}/${fmt(c.quantity)} · ${fmt(c.total_cost)}💰`, callback_data: `promo_task_${c.id}` }]);
+  }
   rows.push([{ text: "In progress", callback_data: "promo_status_active" }, { text: "Finished", callback_data: "promo_status_completed" }, { text: "Paused", callback_data: "promo_status_paused" }]);
   rows.push([{ text: "Check of completed tasks (reactions)", callback_data: "promo_check_reactions" }]);
   rows.push([{ text: "Check of completed tasks (bots)", callback_data: "promo_check_bots" }]);
   rows.push([{ text: "➕ Create New Task", callback_data: "promo_new" }]);
   rows.push([{ text: "💲 Pricing", callback_data: "promo_pricing" }, { text: "⬅️ Back", callback_data: "promote" }]);
-  const noActiveNote = Number(viewsStats?.cnt) === 0 && Number(botStats?.cnt) === 0 && Number(joinStats?.cnt) === 0 ? "No active tasks.\n\n" : "";
+  const noActiveNote = list.length === 0 ? "No active tasks.\n\n" : "";
   return sendMessage(env, chatId, `📋 <b>Manage your tasks</b>\n\n${noActiveNote}Available balance: <b>${fmt(balance?.available)} DRAGON</b>\nReserved: ${fmt(balance?.reserved)} DRAGON`, { inline_keyboard: rows });
 }
 
