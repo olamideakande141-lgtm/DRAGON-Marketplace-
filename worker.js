@@ -753,6 +753,26 @@ async function handlePromoCallback(env, chatId, user, data) {
   return showMyTasksMenu(env, chatId, user);
 }
 
+async function checkChatForPromotion(env, destination, advertiserId) {
+  const username = usernameFromDestination(destination);
+  if (!username) return { ok: false, msg: "❌ Invalid chat link." };
+
+  const chat = await telegram(env, "getChat", { chat_id: "@" + username });
+  if (!chat.ok) return { ok: false, msg: "❌ Chat not found. Check the link and try again." };
+
+  const botCheck = await telegram(env, "getChatMember", { chat_id: "@" + username, user_id: botIdFromToken(env) });
+  if (!botCheck.ok || !["administrator", "creator"].includes(botCheck.result.status)) {
+    return { ok: false, msg: "⚠️ <b>Admin Access Required</b>\n\nAdd <b>@dragon_promotion_bot</b> as admin, then send the link again." };
+  }
+
+  const advCheck = await telegram(env, "getChatMember", { chat_id: "@" + username, user_id: Number(advertiserId) });
+  if (!advCheck.ok || !["administrator", "creator"].includes(advCheck.result.status)) {
+    return { ok: false, msg: "❌ You are not an admin of this chat, so you can't promote it." };
+  }
+
+  return { ok: true, msg: "✅ Verified: you and the bot are admins of this chat." };
+}
+
 async function handleDraftText(env, chatId, user, draft, text) {
   if (draft.step === "edit_add_funds") {
     const n = Number(text.replace(/[,\s]/g, ""));
@@ -787,15 +807,15 @@ async function handleDraftText(env, chatId, user, draft, text) {
   if (draft.step === "destination") {
     const normalized = validateDestination(draft.campaign_type, text);
     if (!normalized) return sendMessage(env, chatId, "❌ Invalid link.", cancelKeyboard());
-    if (draft.campaign_type === "reactions") {
-      const parsed = parsePostDestination(normalized);
-      if (!parsed) return sendMessage(env, chatId, "❌ Send a post link like <code>t.me/yourchannel/42</code>", cancelKeyboard());
-      if (!(await botIsAdminIn(env, normalized))) return sendMessage(env, chatId, `⚠️ <b>Admin Access Required</b>\n\nAdd <b>@dragon_promotion_bot</b> as admin.`, cancelKeyboard());
-    } else if (draft.campaign_type === "views") {
+    const isChatType = ["channel", "group", "premium7", "premium30", "reactions"].includes(draft.campaign_type);
+    if (isChatType) {
+      const check = await checkChatForPromotion(env, normalized, user.id);
+      if (!check.ok) return sendMessage(env, chatId, check.msg, cancelKeyboard());
+      await sendMessage(env, chatId, check.msg);
+    }
+    if (draft.campaign_type === "views") {
       const parsed = parsePostDestination(normalized);
       if (!parsed) return sendMessage(env, chatId, "❌ Forward the post or send a link like <code>t.me/yourchannel/42</code>", cancelKeyboard());
-    } else if (draft.campaign_type !== "bot" && draft.campaign_type !== "miniapp") {
-      if (!(await botIsAdminIn(env, normalized))) return sendMessage(env, chatId, `⚠️ <b>Admin Access Required</b>\n\nAdd <b>@dragon_promotion_bot</b> as admin.`, cancelKeyboard());
     }
     const boostUrl = rawBoostLink(text);
     await saveDraft(env, user.id, { ...draft, step: "description", destination: normalized, boost_url: boostUrl });
