@@ -197,10 +197,22 @@ export async function handleAdvertiserCallback(env, chatId, user, data) {
     WHERE s.id = ?
   `).bind(subId).first();
 
-  if (!sub || String(sub.advertiser_id) !== String(user.id)) return send(env, chatId, "Not your proof.") && true;
-  if (sub.status !== "pending_advertiser") return send(env, chatId, `Already handled (status: ${sub.status}).`) && true;
-  if (action === "reject" && sub.kind !== "reaction") return send(env, chatId, "Bot-start proofs cannot be rejected by the advertiser. Submit to review instead.") && true;
-  if (action === "submit" && sub.kind === "reaction") return send(env, chatId, "Reaction proofs are Pay or Reject only.") && true;
+  if (!sub || String(sub.advertiser_id) !== String(user.id)) {
+    await send(env, chatId, "Not your proof.");
+    return true;
+  }
+  if (sub.status !== "pending_advertiser") {
+    await send(env, chatId, `Already handled (status: ${sub.status}).`);
+    return true;
+  }
+  if (action === "reject" && sub.kind !== "reaction") {
+    await send(env, chatId, "Bot-start proofs cannot be rejected by the advertiser. Submit to review instead.");
+    return true;
+  }
+  if (action === "submit" && sub.kind === "reaction") {
+    await send(env, chatId, "Reaction proofs are Pay or Reject only.");
+    return true;
+  }
 
   if (action === "reject") {
     await saveDraft(env, user.id, { step: "reject_reason", campaign_type: String(subId), destination: String(subId) });
@@ -217,13 +229,17 @@ export async function handleAdvertiserCallback(env, chatId, user, data) {
   }
 
   const claim = await env.DB.prepare(`UPDATE task_submissions SET status = 'credited', reviewed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending_advertiser'`).bind(subId).run();
-  if (!claim.meta || claim.meta.changes !== 1) return send(env, chatId, "Already handled.") && true;
+  if (!claim.meta || claim.meta.changes !== 1) {
+    await send(env, chatId, "Already handled.");
+    return true;
+  }
 
   const spend = await env.DB.prepare(`UPDATE campaign_reserves SET spent = spent + ? WHERE campaign_id = ? AND status = 'active' AND spent + ? <= reserved`)
     .bind(sub.reward, sub.campaign_id, sub.reward).run();
   if (!spend.meta || spend.meta.changes !== 1) {
     await env.DB.prepare(`UPDATE task_submissions SET status = 'pending_advertiser' WHERE id = ?`).bind(subId).run();
-    return send(env, chatId, "Campaign reserve is short. Try again later.") && true;
+    await send(env, chatId, "Campaign reserve is short. Try again later.");
+    return true;
   }
 
   await env.DB.batch([
