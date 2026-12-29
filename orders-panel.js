@@ -63,10 +63,11 @@
         const row = el('div', '', 'flex');
         row.appendChild(button('📋 Copy link', 'btn-blue', async () => {
           if (o.campaign_type === 'views') return copy(o.destination);
+          if (o.campaign_type.startsWith('premium')) return copy(o.destination + '?boost');
           const r = await api('/admin-api/orders/link', { id: o.id });
           await copy(r.link);
         }));
-        row.appendChild(button('➕ Add delivered', 'btn-green', async () => {
+        if (!o.campaign_type.startsWith('premium')) row.appendChild(button('➕ Add delivered', 'btn-green', async () => {
           const quantity = Number(prompt(`How many delivered? (remaining ${o.remaining})`));
           if (!quantity) return;
           const note = prompt('Where did they come from? (website or source)');
