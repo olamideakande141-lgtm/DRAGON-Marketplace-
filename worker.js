@@ -10,6 +10,7 @@ import {
 } from "./verify.js";
 import { handleSupportWebhook } from "./support-webhook.js";
 import { recordOrderJoin } from "./orders.js";
+import { showBoostTasks, checkBoost, expireBoosts } from "./boost.js";
 import { handleInviteCommand } from "./invites.js";
 
 const CHANNEL = "@DRAGONMarketplace";
@@ -667,7 +668,7 @@ async function createCampaign(env, chatId, user) {
     else if (d.campaign_type === "premium7") { taskTitle = "⚡ Premium @" + username + " (7d)"; taskKind = "join"; }
     else if (d.campaign_type === "premium30") { taskTitle = "⚡ Premium @" + username + " (30d)"; taskKind = "join"; }
     else { taskTitle = "Join @" + username; taskKind = "join"; }
-    const displayUrl = d.boost_url || d.destination || null;
+    const displayUrl = d.campaign_type.startsWith("premium") ? `https://t.me/${username}?boost` : d.destination || null;
     const taskResult = await env.DB.prepare(`INSERT INTO tasks (title, chat_username, reward, status, kind, campaign_id, message_id, adv_msg_id, display_url, created_at) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`).bind(taskTitle, username, info.unit, taskKind, campaignId, postId ? Number(postId) : null, advMsgId, displayUrl).run();
     taskId = taskResult.meta.last_row_id;
     const steps = [
@@ -961,6 +962,8 @@ async function handleCallback(env, callback, ctx) {
     const blockedUntil = await earnBlockedUntil(env, user.id);
     if (blockedUntil) return sendMessage(env, chatId, earnBlockText(blockedUntil));
   }
+  if (data === "earn_cat_boost") return showBoostTasks(env, chatId, user);
+  if (data.startsWith("task_check_") && await checkBoost(env, chatId, user, data.replace("task_check_", ""))) return;
   if (data.startsWith("earn_cat_")) return showCategory(env, chatId, user, data.replace("earn_cat_", ""));
   if (data === "earn_back") return showEarnMenu(env, chatId, user);
   if (data.startsWith("task_check_")) return checkTask(env, chatId, user, data.replace("task_check_", ""));
@@ -1161,6 +1164,6 @@ export default {
     return new Response("DRAGON Marketplace is running.");
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(Promise.all([runMembershipSweep(env), sweepExpiredSubmissions(env)]));
+    ctx.waitUntil(Promise.all([runMembershipSweep(env), sweepExpiredSubmissions(env), expireBoosts(env)]));
   }
 };
