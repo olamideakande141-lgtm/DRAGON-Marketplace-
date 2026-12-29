@@ -819,7 +819,7 @@ async function askReferralLink(env, chatId, campaignId) {
 async function saveBotPublicLink(env, chatId, user, campaignId) {
   const c = await env.DB.prepare(`SELECT id, destination FROM campaigns WHERE id = ? AND advertiser_id = ?`).bind(campaignId, String(user.id)).first();
   if (!c) return sendMessage(env, chatId, "❌ Campaign not found.", promoKeyboard());
-  await env.DB.prepare(`UPDATE tasks SET display_url = ? WHERE campaign_id = ?`).bind(c.destination, campaignId).run();
+  await env.DB.prepare(`UPDATE tasks SET display_url = ? WHERE campaign_id = ?`).bind(c.destination, c.id).run();
   return sendMessage(env, chatId, `✅ Saved. Earners will open the bot at ${esc(c.destination)}.`, promoKeyboard());
 }
 
@@ -873,14 +873,15 @@ async function handleDraftText(env, chatId, user, draft, text) {
   }
   if (draft.step === "referral_link") {
     const cid = Number(draft.destination);
+    const owned = await env.DB.prepare(`SELECT id, destination FROM campaigns WHERE id = ? AND advertiser_id = ? AND campaign_type IN ('bot','miniapp')`).bind(cid, String(user.id)).first();
+    if (!owned) { await deleteDraft(env, user.id); return sendMessage(env, chatId, "❌ Campaign not found.", promoKeyboard()); }
     const link = String(text || "").trim();
     const m = link.match(/^(?:https?:\/\/)?(?:www\.)?t\.me\/([A-Za-z][A-Za-z0-9_]{3,}bot)(\?start=[A-Za-z0-9_-]{1,64})?$/i);
     if (!m) return sendMessage(env, chatId, "❌ Send a valid bot link like <code>https://t.me/YourBot?start=123</code>, or tap Skip.", cancelKeyboard());
     const botName = m[1];
-    const check = await telegram(env, "getChat", { chat_id: "@" + botName });
-    if (!check.ok) return sendMessage(env, chatId, "❌ Bot not found. Check the username and try again.", cancelKeyboard());
+    if (botName.toLowerCase() !== String(usernameFromDestination(owned.destination)).toLowerCase()) return sendMessage(env, chatId, "❌ The referral link must be for the same bot as your campaign.", cancelKeyboard());
     const refLink = `https://t.me/${botName}${m[2] || ""}`;
-    await env.DB.prepare(`UPDATE tasks SET display_url = ? WHERE campaign_id = ?`).bind(refLink, cid).run();
+    await env.DB.prepare(`UPDATE tasks SET display_url = ? WHERE campaign_id = ?`).bind(refLink, owned.id).run();
     await deleteDraft(env, user.id);
     return sendMessage(env, chatId, `✅ Referral link saved. Earners will open the bot at ${esc(refLink)}.`, promoKeyboard());
   }
