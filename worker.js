@@ -9,6 +9,8 @@ import {
   promptReport, receiveReportReason, handleAdvertiserCallback, receiveRejectReason 
 } from "./verify.js";
 import { handleSupportWebhook } from "./support-webhook.js";
+import { recordOrderJoin } from "./orders.js";
+import { handleInviteCommand } from "./invites.js";
 
 const CHANNEL = "@DRAGONMarketplace";
 const SUPPORT = "https://t.me/dragon_supports_bot";
@@ -971,6 +973,10 @@ async function handleMessage(env, message, ctx) {
   const user = message.from;
   if (!user) return;
 
+  if (String(user.id) === OWNER_ID && message.chat.type === "private" && message.text) {
+    if (await handleInviteCommand(env, chatId, message.text.trim())) return;
+  }
+
   if (String(user.id) === OWNER_ID) {
     if (await handleAdminMessage(env, message)) return;
   }
@@ -1135,6 +1141,7 @@ export default {
         if (update.callback_query) await handleCallback(env, update.callback_query, ctx);
         if (update.message_reaction) await recordReaction(env, update.message_reaction);
         if (update.my_chat_member) await recordChatMember(env, update.my_chat_member);
+        if (update.chat_member) await recordOrderJoin(env, update.chat_member);
       } catch (error) {
         console.log("UPDATE ERROR", String(error));
         const chatId = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
