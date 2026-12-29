@@ -3,6 +3,7 @@ import {
   listSupportTickets, getSupportTicket, adminSendReplyToUser,
   closeSupportTicket, proxyTelegramFile
 } from "./support.js";
+import { handleOrdersApi } from "./orders.js";
 
 const OWNER_ID = "8323896060";
 const PAUSE_MS = 100;
@@ -305,6 +306,8 @@ export async function handleAdminApi(request, env, ctx) {
   const path = url.pathname;
 
   try {
+    if (path.startsWith("/admin-api/orders") || path.startsWith("/admin-api/chats")) return await handleOrdersApi(request, env, path);
+
     if (path === "/admin-api/file" && request.method === "GET") {
       const fileId = url.searchParams.get("file_id") || "";
       if (!fileId) return bad("Missing file_id");
