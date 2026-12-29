@@ -1,8 +1,6 @@
-import { countBoostTasks } from "./
-boost.js";
-
 // tasks.js
 import { listProofTasks } from "./verify.js";
+import { countBoostTasks } from "./boost.js";
 
 const TASK_LIST_LIMIT = 20;
 const fmt = n => Number(n || 0).toLocaleString();
@@ -57,9 +55,7 @@ async function liveTasks(env, kind, campaignTypes = null) {
   let whereKind;
   const binds = [];
 
-  if (kind === "boost") {
-    whereKind = `c.campaign_type IN ('premium7','premium30') AND t.kind = 'join'`;
-  } else if (kind === "join") {
+  if (kind === "join") {
     whereKind = `t.kind = 'join' AND c.campaign_type NOT IN ('premium7','premium30')`;
   } else {
     whereKind = `t.kind = ?`;
@@ -166,11 +162,7 @@ export async function showEarnMenu(env, chatId, user) {
     const cat = CATEGORIES[key];
 
     if (key === "boost") {
-      if (!user.is_premium) {
-        counts[key] = 0;
-        continue;
-      }
-      counts[key] = (await openTasksFor(env, await liveTasks(env, "boost"), user)).length;
+      counts[key] = await countBoostTasks(env, user);
       continue;
     }
 
@@ -266,16 +258,6 @@ export async function showCategory(env, chatId, user, key) {
   const cat = CATEGORIES[key];
   if (!cat) return send(env, chatId, "Unknown category.");
 
-  if (key === "boost" && !user.is_premium) {
-    return send(
-      env,
-      chatId,
-      "⭐ <b>Premium Boost is for Telegram Premium users only</b>\n\n" +
-      "Upgrade to Telegram Premium to access ⚡ Boost tasks.",
-      { inline_keyboard: [[{ text: "⬅️ Back to categories", callback_data: "earn_back" }]] }
-    );
-  }
-
   if (key === "views") {
     return send(
       env,
@@ -298,9 +280,6 @@ export async function showCategory(env, chatId, user, key) {
   if (key === "reactions") {
     tasks = await openReactionsFor(env, await liveTasks(env, "reaction"), user);
     intro = "1. Tap the post and react to it with a normal (not anonymous) reaction.\n2. Come back, tap 📸 Send Proof, and send a screenshot showing your reaction.";
-  } else if (key === "boost") {
-    tasks = await openTasksFor(env, await liveTasks(env, "boost"), user);
-    intro = "⭐ <b>Premium Boost</b>\n1. Tap the channel and join.\n2. Come back and tap ✅ Check.\n\nYou must stay in the channel for the required 7 or 30 days.";
   } else if (key === "channels") {
     tasks = await openTasksFor(env, await liveTasks(env, "join", ["channel"]), user);
     intro = "1. Tap the task and join.\n2. Come back and tap ✅ Check.";
@@ -366,13 +345,6 @@ export async function checkTask(env, chatId, user, taskId) {
 
   if (!t || t.status !== "active" || (t.kind !== "join" && t.kind !== "reaction") || !t.campaign_id) {
     return send(env, chatId, "This task is no longer available.");
-  }
-
-  const campType = t.campaign_type || "";
-  const isPremiumBoost = campType === "premium7" || campType === "premium30";
-
-  if (isPremiumBoost && !user.is_premium) {
-    return send(env, chatId, "⭐ This Boost task is available only for <b>Telegram Premium</b> users.");
   }
 
   const done = await env.DB.prepare(`
@@ -448,11 +420,7 @@ export async function checkTask(env, chatId, user, taskId) {
   ];
 
   if (t.kind === "join") {
-    let protectDays = 14;
-    if (campType === "premium7") protectDays = 7;
-    else if (campType === "premium30") protectDays = 30;
-
-    const protectUntil = Math.floor(Date.now() / 1000) + (protectDays * 24 * 3600);
+    const protectUntil = Math.floor(Date.now() / 1000) + (14 * 24 * 3600);
     steps.push(
       env.DB.prepare(`
         INSERT INTO membership_watch (claim_id, task_id, telegram_id, amount, protect_until, status)
@@ -471,12 +439,9 @@ export async function checkTask(env, chatId, user, taskId) {
 
   await env.DB.batch(steps);
 
-  let daysNote = "";
-  if (t.kind === "join") {
-    if (campType === "premium7") daysNote = "\n\n⚠️ <i>Premium Boost: you must stay in this channel for 7 days. Leaving early reverses the reward.</i>";
-    else if (campType === "premium30") daysNote = "\n\n⚠️ <i>Premium Boost: you must stay in this channel for 30 days. Leaving early reverses the reward.</i>";
-    else daysNote = "\n\n⚠️ <i>You must stay in this channel for 14 days. Leaving early will reverse this reward.</i>";
-  }
+  const daysNote = t.kind === "join"
+    ? "\n\n⚠️ <i>You must stay in this channel for 14 days. Leaving early will reverse this reward.</i>"
+    : "";
 
   return send(env, chatId, `✅ Verified. +${fmt(t.reward)} DRAGON added to your balance.${daysNote}`);
 }
