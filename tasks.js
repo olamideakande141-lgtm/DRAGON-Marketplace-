@@ -1,3 +1,6 @@
+import { countBoostTasks } from "./
+boost.js";
+
 // tasks.js
 import { listProofTasks } from "./verify.js";
 
