@@ -428,6 +428,7 @@ async function showPromoteMainMenu(env, chatId, user) {
   const keyboard = { inline_keyboard: [
     [{ text: "📢 Channel", callback_data: "promo_type_channel" }, { text: "👥 Group", callback_data: "promo_type_group" }],
     [{ text: "👁 Post", callback_data: "promo_type_views" }, { text: "🤖 Bot", callback_data: "promo_type_bot" }],
+    [{ text: "🤖 Choose bot", callback_data: "promo_choosebot" }],
     [{ text: "⚡ Premium boost", callback_data: "promo_type_premium" }, { text: "❤️ Reactions", callback_data: "promo_type_reactions" }],
     [{ text: "⚙️ Auto-task settings", callback_data: "promo_autotask" }],
     [{ text: "📋 My Tasks", callback_data: "promo_mytasks" }, { text: "⬅️ Back", callback_data: "menu" }]
@@ -506,6 +507,8 @@ async function showTaskDetail(env, chatId, user, campaignId, note = "") {
   const taskDisplay = await env.DB.prepare(`SELECT display_url FROM tasks WHERE campaign_id = ? LIMIT 1`).bind(c.id).first();
   const postUrl = (taskDisplay?.display_url) || (c.destination.startsWith('http') ? c.destination : 'https://t.me/' + String(c.destination).replace(/^@/, ''));
   let text = (note ? note + "\n\n" : "") + `📋 <b>Task #${c.id}</b>\nStatus: ${statusIcon}\n• ${fmt(c.quantity)} ${unitLabel}\n• Reward: ${fmt(c.unit_price)} DRAGON/unit\n• Completed: ${fmt(done)}/${fmt(c.quantity)}\n\n🔗 ${esc(c.destination)}`;
+  const accessLine = (c.campaign_type === 'premium7' || c.campaign_type === 'premium30') ? "\n• Access: Telegram Premium only" : "";
+  text = text.replace("\n\n🔗 ", accessLine + "\n\n🔗 ");
   const buttons = [[{ text: "↗️ Show post", url: postUrl }]];
   const isJoinType = c.campaign_type === 'channel' || c.campaign_type === 'group' || c.campaign_type === 'premium7' || c.campaign_type === 'premium30';
   const isProofType = c.campaign_type === 'bot' || c.campaign_type === 'miniapp' || c.campaign_type === 'reactions';
@@ -742,6 +745,17 @@ async function handlePromoCallback(env, chatId, user, data) {
     await saveDraft(env, user.id, { step: "destination", campaign_type: key });
     return askDestination(env, chatId, key);
   }
+  if (data === "promo_choosebot") return showBotPicker(env, chatId, user);
+  if (data.startsWith("promo_pickbot_")) {
+    const cid = data.replace("promo_pickbot_", "");
+    await saveDraft(env, user.id, { step: "referral_link", destination: cid });
+    return askReferralLink(env, chatId, cid);
+  }
+  if (data.startsWith("promo_refskip_")) {
+    const cid = Number(data.replace("promo_refskip_", ""));
+    await deleteDraft(env, user.id);
+    return saveBotPublicLink(env, chatId, user, cid);
+  }
   if (data === "promo_qty_custom") { if (!draft) return showPromoteMainMenu(env, chatId, user); await saveDraft(env, user.id, { ...draft, step: "quantity_custom" }); return sendMessage(env, chatId, `Type the number of people (min ${SUBSCRIBER_MIN_QTY}).`, cancelKeyboard()); }
   if (data.startsWith("promo_qty_")) {
     const n = Number(data.replace("promo_qty_", ""));
@@ -771,6 +785,39 @@ async function checkChatForPromotion(env, destination, advertiserId) {
   }
 
   return { ok: true, msg: "✅ Verified: you and the bot are admins of this chat." };
+}
+
+async function showBotPicker(env, chatId, user) {
+  const rows = await env.DB.prepare(`
+    SELECT c.id, c.campaign_type, c.destination, c.status
+    FROM campaigns c
+    WHERE c.advertiser_id = ? AND c.campaign_type IN ('bot','miniapp') AND c.status IN ('active','paused')
+    ORDER BY c.id DESC LIMIT 15
+  `).bind(String(user.id)).all();
+  const list = rows.results || [];
+  if (!list.length) return sendMessage(env, chatId, "You have no bot or Mini App campaigns yet. Create one first.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promote" }]] });
+  const buttons = list.map(c => [{
+    text: `${c.campaign_type === 'bot' ? '🤖' : '🧩'} #${c.id} · ${c.destination.replace('https://t.me/', '')}`,
+    callback_data: `promo_pickbot_${c.id}`
+  }]);
+  buttons.push([{ text: "⬅️ Back", callback_data: "promote" }]);
+  return sendMessage(env, chatId, "🤖 <b>Select a bot.</b>\n\nChoose the bot you want to set a referral link for.", { inline_keyboard: buttons });
+}
+
+async function askReferralLink(env, chatId, campaignId) {
+  return sendMessage(env, chatId,
+    `🔗 <b>Send the referral link for the selected bot</b>\n\nExample: <code>https://t.me/YourBot?start=123456789</code>\n\nOr tap Skip to use the bot's public link.`,
+    { inline_keyboard: [
+      [{ text: "⏭ Skip", callback_data: `promo_refskip_${campaignId}` }],
+      [{ text: "⬅️ Back", callback_data: "promo_mytasks" }]
+    ]});
+}
+
+async function saveBotPublicLink(env, chatId, user, campaignId) {
+  const c = await env.DB.prepare(`SELECT id, destination FROM campaigns WHERE id = ? AND advertiser_id = ?`).bind(campaignId, String(user.id)).first();
+  if (!c) return sendMessage(env, chatId, "❌ Campaign not found.", promoKeyboard());
+  await env.DB.prepare(`UPDATE tasks SET display_url = ? WHERE campaign_id = ?`).bind(c.destination, campaignId).run();
+  return sendMessage(env, chatId, `✅ Saved. Earners will open the bot at ${esc(c.destination)}.`, promoKeyboard());
 }
 
 async function handleDraftText(env, chatId, user, draft, text) {
@@ -820,6 +867,19 @@ async function handleDraftText(env, chatId, user, draft, text) {
     const boostUrl = rawBoostLink(text);
     await saveDraft(env, user.id, { ...draft, step: "description", destination: normalized, boost_url: boostUrl });
     return askDescription(env, chatId);
+  }
+  if (draft.step === "referral_link") {
+    const cid = Number(draft.destination);
+    const link = String(text || "").trim();
+    const m = link.match(/^(?:https?:\/\/)?(?:www\.)?t\.me\/([A-Za-z][A-Za-z0-9_]{3,}bot)(\?start=[A-Za-z0-9_-]{1,64})?$/i);
+    if (!m) return sendMessage(env, chatId, "❌ Send a valid bot link like <code>https://t.me/YourBot?start=123</code>, or tap Skip.", cancelKeyboard());
+    const botName = m[1];
+    const check = await telegram(env, "getChat", { chat_id: "@" + botName });
+    if (!check.ok) return sendMessage(env, chatId, "❌ Bot not found. Check the username and try again.", cancelKeyboard());
+    const refLink = `https://t.me/${botName}${m[2] || ""}`;
+    await env.DB.prepare(`UPDATE tasks SET display_url = ? WHERE campaign_id = ?`).bind(refLink, cid).run();
+    await deleteDraft(env, user.id);
+    return sendMessage(env, chatId, `✅ Referral link saved. Earners will open the bot at ${esc(refLink)}.`, promoKeyboard());
   }
   if (draft.step === "description") {
     if (text.length < 5 || text.length > 300) return sendMessage(env, chatId, "❌ Description must be 5 to 300 characters.", cancelKeyboard());
