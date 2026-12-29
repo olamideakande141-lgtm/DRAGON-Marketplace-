@@ -709,7 +709,10 @@ function pricingText() {
 
 async function handlePromoCallback(env, chatId, user, data) {
   if (data.startsWith("promo_camp_cancel_")) return cancelCampaign(env, chatId, user, data.replace("promo_camp_cancel_", ""));
-  if (data === "promo_menu" || data === "promo_mytasks") return showMyTasksMenu(env, chatId, user);
+  if (data === "promo_menu" || data === "promo_mytasks") {
+    await deleteDraft(env, user.id);
+    return showMyTasksMenu(env, chatId, user);
+  }
   if (data === "promo_new") return startCampaign(env, chatId, user);
   if (data === "promo_pricing") return sendMessage(env, chatId, pricingText(), { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promo_mytasks" }]] });
   if (data === "promo_autotask") return sendMessage(env, chatId, "⚙️ <b>Auto-task settings</b>\n\nComing soon.", { inline_keyboard: [[{ text: "⬅️ Back", callback_data: "promote" }]] });
