@@ -50,20 +50,25 @@ export async function recordReaction(env, reaction) {
   `).bind(chatUsername, reaction.message_id, String(userId)).run();
 }
 
-async function liveTasks(env, kind) {
+async function liveTasks(env, kind, campaignTypes = null) {
   let whereKind;
   const binds = [];
 
   if (kind === "boost") {
     whereKind = `c.campaign_type IN ('premium7','premium30') AND t.kind = 'join'`;
-    binds.push(TASK_LIST_LIMIT);
   } else if (kind === "join") {
     whereKind = `t.kind = 'join' AND c.campaign_type NOT IN ('premium7','premium30')`;
-    binds.push(TASK_LIST_LIMIT);
   } else {
     whereKind = `t.kind = ?`;
-    binds.push(kind, TASK_LIST_LIMIT);
+    binds.push(kind);
   }
+
+  if (campaignTypes && campaignTypes.length) {
+    whereKind += ` AND c.campaign_type IN (${campaignTypes.map(() => "?").join(",")})`;
+    binds.push(...campaignTypes);
+  }
+
+  binds.push(TASK_LIST_LIMIT);
 
   const rows = await env.DB.prepare(`
     SELECT t.id, t.title, t.chat_username, t.reward, t.kind, t.message_id, t.display_url
@@ -181,7 +186,8 @@ export async function showEarnMenu(env, chatId, user) {
       continue;
     }
 
-    const tasks = await liveTasks(env, cat.kind);
+    const typesForKey = key === "channels" ? ["channel"] : key === "groups" ? ["group"] : null;
+    const tasks = await liveTasks(env, cat.kind, typesForKey);
     const open = await openTasksFor(env, tasks, user);
     counts[key] = open.length;
   }
@@ -254,6 +260,12 @@ export async function showCategory(env, chatId, user, key) {
   } else if (key === "boost") {
     tasks = await openTasksFor(env, await liveTasks(env, "boost"), user);
     intro = "⭐ <b>Premium Boost</b>\n1. Tap the channel and join.\n2. Come back and tap ✅ Check.\n\nYou must stay in the channel for the required 7 or 30 days.";
+  } else if (key === "channels") {
+    tasks = await openTasksFor(env, await liveTasks(env, "join", ["channel"]), user);
+    intro = "1. Tap the task and join.\n2. Come back and tap ✅ Check.";
+  } else if (key === "groups") {
+    tasks = await openTasksFor(env, await liveTasks(env, "join", ["group"]), user);
+    intro = "1. Tap the task and join.\n2. Come back and tap ✅ Check.";
   } else {
     tasks = await openTasksFor(env, await liveTasks(env, cat.kind), user);
     intro = "1. Tap the task and join.\n2. Come back and tap ✅ Check.";
