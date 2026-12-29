@@ -220,7 +220,46 @@ export async function showEarnMenu(env, chatId, user) {
   );
 }
 
+async function showBotsMenu(env, chatId) {
+  return send(env, chatId,
+    "🤖 <b>Choose a bot task type</b>\n\nPick the type of bot task you want to do.",
+    { inline_keyboard: [
+      [{ text: "🤖 Ordinary Bots · 2,500 DRAGON", callback_data: "earn_cat_bots_ordinary" }],
+      [{ text: "🌐 Bots with Web App · 3,000 DRAGON", callback_data: "earn_cat_bots_webapp" }],
+      [{ text: "➕ With additional conditions", callback_data: "earn_cat_bots_conditions" }],
+      [{ text: "⬅️ Back to categories", callback_data: "earn_back" }]
+    ]});
+}
+
+async function listWebAppTasks(env, chatId, user) {
+  const tasks = await openProofTasksFor(env, user, "miniapp_action");
+  if (!tasks.length) {
+    return send(env, chatId, "🌐 <b>Bots with Web App</b>\n\nNo tasks available for you right now.",
+      { inline_keyboard: [[{ text: "⬅️ Back to Bots", callback_data: "earn_cat_bots" }]] });
+  }
+  const keyboard = {
+    inline_keyboard: [
+      ...tasks.flatMap(t => [
+        [{ text: `+${fmt(t.reward)} | ${t.title}`, url: t.display_url || `https://t.me/${t.chat_username}` }],
+        [{ text: "🌐 Open the Mini App", url: t.display_url || `https://t.me/${t.chat_username}` }],
+        [{ text: "📸 Send Proof", callback_data: `proof_send_${t.id}` }, { text: "🚩 Report", callback_data: `proof_report_${t.id}` }]
+      ]),
+      [{ text: "⬅️ Back to Bots", callback_data: "earn_cat_bots" }]
+    ]
+  };
+  return send(env, chatId, "🌐 <b>Bots with Web App</b>\n\n1. Tap Open the Mini App and use it.\n2. Come back and tap 📸 Send Proof with a screenshot.\n\nReward is paid after the advertiser reviews, or after admin review if not reviewed in 24 hours.", keyboard);
+}
+
 export async function showCategory(env, chatId, user, key) {
+  if (key === "bots") return showBotsMenu(env, chatId);
+  if (key === "bots_ordinary") return listProofTasks(env, chatId, user, "bot");
+  if (key === "bots_webapp") return listWebAppTasks(env, chatId, user);
+  if (key === "bots_conditions") {
+    return send(env, chatId,
+      "🔜 <b>Coming soon.</b>\n\nTasks with extra conditions will open here later.",
+      { inline_keyboard: [[{ text: "⬅️ Back to Bots", callback_data: "earn_cat_bots" }]] });
+  }
+
   const cat = CATEGORIES[key];
   if (!cat) return send(env, chatId, "Unknown category.");
 
@@ -248,7 +287,6 @@ export async function showCategory(env, chatId, user, key) {
     );
   }
 
-  if (key === "bots")    return listProofTasks(env, chatId, user, "bot");
   if (key === "miniapp") return listProofTasks(env, chatId, user, "miniapp");
 
   let tasks;
