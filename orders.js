@@ -73,7 +73,7 @@ async function getOrder(env, id) {
 
 async function listOrders(env) {
   const rows = await env.DB.prepare(`
-    SELECT c.id FROM campaigns c WHERE c.status = 'active' AND c.campaign_type IN ('channel','group','views')
+    SELECT c.id FROM campaigns c WHERE c.status = 'active' AND c.campaign_type IN ('channel','group','views','premium7','premium30')
     ORDER BY c.id DESC LIMIT 50
   `).all();
   const results = [];
@@ -86,7 +86,7 @@ async function listOrders(env) {
       ...o, delivered,
       remaining: Math.floor((o.reserved - o.spent) / o.unit_price),
       link: link?.link || null,
-      joins: o.campaign_type === "views" ? null : await verifiedJoins(env, o.id),
+      joins: !["channel", "group"].includes(o.campaign_type) ? null : await verifiedJoins(env, o.id),
       byAdmin: await adminDelivered(env, o.id)
     });
   }
