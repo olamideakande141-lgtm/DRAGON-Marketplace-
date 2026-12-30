@@ -28,18 +28,18 @@ async function openBoosts(env, userId) {
 }
 
 export async function countBoostTasks(env, user) {
-  return user.is_premium ? (await openBoosts(env, String(user.id))).length : 0;
+  return (await openBoosts(env, String(user.id))).length;
 }
 
 export async function showBoostTasks(env, chatId, user) {
-  if (!user.is_premium) return send(env, chatId, "⭐ <b>Boost tasks are for Telegram Premium users only.</b>");
   const tasks = await openBoosts(env, String(user.id));
   if (!tasks.length) return send(env, chatId, "⚡ <b>Boost</b>\n\nNo tasks available for you right now.");
   const rows = tasks.flatMap(t => [
     [{ text: `⚡ +${fmt(t.reward)} | Boost @${t.chat_username}`, url: `https://t.me/${t.chat_username}?boost` }],
     [{ text: "✅ Check", callback_data: `task_check_${t.id}` }, { text: "🚩 Report", callback_data: `proof_report_${t.id}` }]
   ]);
-  return send(env, chatId, "⚡ <b>Boost</b>\n\n1. Tap the task and boost the channel.\n2. Come back and tap ✅ Check.",
+  return send(env, chatId, "⚡ <b>Boost</b>\n\n1. Tap the task and boost the channel.\n2. Come back and tap ✅ Check." +
+    (user.is_premium ? "" : "\n\n⭐ Only Telegram Premium users can complete these tasks."),
     { inline_keyboard: [...rows, ...back.inline_keyboard] });
 }
 
