@@ -11,24 +11,52 @@
   };
 
   const tabs = document.querySelector('.tabs');
-  function addTab(id, label, load) {
-    const tab = document.createElement('div');
-    tab.className = 'tab';
-    tab.textContent = label;
-    tab.onclick = () => { switchTab(id, tab); load(); };
-    tabs.appendChild(tab);
-    const page = document.createElement('div');
-    page.id = 'tab-' + id;
-    page.className = 'hidden';
-    document.body.insertBefore(page, document.getElementById('user-modal'));
-    return page;
-  }
-
   function el(tag, text, cls) {
     const e = document.createElement(tag);
     if (text) e.textContent = text;
     if (cls) e.className = cls;
     return e;
+  }
+
+  function addTab(id, label, load) {
+    const tab = el('div', label, 'tab');
+    tab.onclick = () => { switchTab(id, tab); load(); };
+    tabs.appendChild(tab);
+    const page = el('div', '', 'hidden');
+    page.id = 'tab-' + id;
+    document.body.insertBefore(page, document.getElementById('user-modal'));
+    return page;
+  }
+
+  const style = document.createElement('style');
+  style.textContent = `
+    .tabs { display:none; }
+    .bar { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
+    .bar button { width:44px; height:44px; padding:0; font-size:22px; background:var(--card); color:var(--text); }
+    .bar b { font-size:17px; }
+    .drawer-bg { position:fixed; inset:0; background:rgba(0,0,0,.6); z-index:900; }
+    .drawer { width:250px; max-width:80%; height:100%; background:var(--card); padding:16px; overflow-y:auto; }
+    .drawer button { display:block; text-align:left; margin-bottom:4px; background:none; color:var(--text); font-size:15px; }
+    .drawer button.on { background:var(--primary); }
+    .chips { display:flex; gap:8px; margin-bottom:12px; }
+    .chips button { flex:1; padding:8px 4px; font-size:12px; background:var(--card); color:var(--muted); }
+    .chips button.on { background:var(--primary); color:#fff; }
+    .line { display:flex; justify-content:space-between; gap:10px; padding:7px 0; border-bottom:1px solid var(--border); font-size:14px; }
+    .line:last-child { border-bottom:none; }
+    details { margin-bottom:10px; }
+    summary { font-weight:700; padding:12px; background:var(--card2); border-radius:12px; margin-bottom:8px; cursor:pointer; }
+    #tab-dash > .grid { display:none; }
+  `;
+  document.head.appendChild(style);
+
+  function chips(options, current, pick) {
+    const row = el('div', '', 'chips');
+    for (const [label, value] of options) {
+      const b = el('button', label, value === current ? 'on' : '');
+      b.onclick = () => pick(value);
+      row.appendChild(b);
+    }
+    return row;
   }
 
   function button(label, cls, run) {
@@ -46,82 +74,91 @@
     catch { prompt('Copy this link:', text); }
   }
 
-  const orders = addTab('orders', 'Orders', loadOrders);
-  const chats = addTab('invites', 'Invite Links', loadChats);
+  const orders = addTab('orders', 'Orders', () => loadOrders());
+  const chats = addTab('invites', 'Invite Links', () => loadChats());
 
-  // Modern button grid instead of the sliding tab bar
-  const style = document.createElement('style');
-  style.textContent = `
-    .tabs { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; overflow:visible; }
-    .tab { display:flex; flex-direction:column; align-items:center; gap:6px; padding:14px 4px; border-radius:16px; font-size:12px; font-weight:700; white-space:normal; text-align:center; background:linear-gradient(160deg,#22304a,#162036); border:1px solid #2b3a57; box-shadow:0 4px 12px rgba(0,0,0,.25); transition:transform .12s; }
-    .tab::before { content:attr(data-icon); font-size:22px; }
-    .tab:active { transform:scale(.95); }
-    .tab.active { background:linear-gradient(160deg,#3b82f6,#6d28d9); border-color:#93c5fd; }
-    button:not(.close-btn) { border-radius:14px; box-shadow:0 4px 12px rgba(0,0,0,.25); transition:transform .12s; }
-    button:active { transform:scale(.96); }
-    .stat { border-radius:16px; background:linear-gradient(160deg,#22304a,#162036); }
-  `;
-  document.head.appendChild(style);
+  // Hamburger menu
+  const bar = el('div', '', 'bar');
+  const burger = el('button', '☰');
+  const title = el('b', 'Dashboard');
+  bar.append(burger, title);
+  tabs.before(bar);
   const icons = ['📊', '🧾', '🚩', '🎧', '👥', '📢', '📣', '📦', '🔗'];
-  tabs.querySelectorAll('.tab').forEach((t, i) => t.dataset.icon = icons[i] || '⚙️');
+  burger.onclick = () => {
+    const bg = el('div', '', 'drawer-bg');
+    const drawer = el('div', '', 'drawer');
+    tabs.querySelectorAll('.tab').forEach((tab, i) => {
+      const item = el('button', `${icons[i] || '⚙️'}  ${tab.textContent}`, tab.classList.contains('active') ? 'on' : '');
+      item.onclick = () => { bg.remove(); title.textContent = tab.textContent; tab.click(); };
+      drawer.appendChild(item);
+    });
+    bg.onclick = e => { if (e.target === bg) bg.remove(); };
+    bg.appendChild(drawer);
+    document.body.appendChild(bg);
+  };
 
+  // Dashboard
   const extra = el('div');
   document.getElementById('tab-dash').appendChild(extra);
-  tabs.firstElementChild.addEventListener('click', loadStats);
+  tabs.firstElementChild.addEventListener('click', () => loadStats());
+  let statDays = 1;
 
   async function loadStats() {
     try {
-      const d = await api('/admin-api/orders/stats');
+      const d = await api('/admin-api/orders/stats?days=' + statDays);
       extra.textContent = '';
-      const grid = el('div', '', 'grid');
-      for (const [label, value] of d.cards) {
-        const card = el('div', '', 'stat');
-        card.appendChild(el('h3', label));
-        card.appendChild(el('p', Number(value).toLocaleString()));
-        grid.appendChild(card);
-      }
-      extra.appendChild(grid);
-      extra.appendChild(el('h3', '🏆 Top earners today'));
-      if (!d.top.length) extra.appendChild(el('div', 'No earnings yet today.', 'card'));
-      d.top.forEach((u, i) => {
+      extra.appendChild(chips([['Today', 1], ['7 days', 7], ['30 days', 30], ['All', 0]], statDays, v => { statDays = v; loadStats(); }));
+      const section = (name, rows) => {
         const card = el('div', '', 'card');
-        card.appendChild(el('div', `${i + 1}. ${u.first_name || u.telegram_id}${u.username ? ' @' + u.username : ''}`, 'user-name'));
-        card.appendChild(el('div', `${Number(u.earned).toLocaleString()} DRAGON`, 'user-balance'));
+        card.appendChild(el('div', name, 'user-name'));
+        for (const [label, value] of rows) {
+          const line = el('div', '', 'line');
+          line.append(el('span', label), el('b', value));
+          card.appendChild(line);
+        }
         extra.appendChild(card);
-      });
+      };
+      for (const [name, rows] of d.groups) section(name, rows.map(([l, v]) => [l, Number(v).toLocaleString()]));
+      section('🏆 Top earners', d.top.length
+        ? d.top.map((u, i) => [`${i + 1}. ${u.first_name || u.telegram_id}`, Number(u.earned).toLocaleString()])
+        : [['No earnings in this period', '']]);
     } catch (e) { extra.textContent = 'Error: ' + e.message; }
   }
   loadStats();
 
+  // Orders, grouped by category
+  let orderDays = 30;
+  const CATEGORIES = [['📢 Channels', ['channel']], ['👥 Groups', ['group']], ['👁 Views', ['views']],
+    ['❤️ Reactions', ['reactions']], ['🤖 Bots and Mini Apps', ['bot', 'miniapp']], ['⚡ Boost', ['premium7', 'premium30']]];
+
+  function orderCard(o) {
+    const card = el('div', '', 'card');
+    card.appendChild(el('div', `#${o.id} · ${o.first_name || o.advertiser_id}${o.username ? ' @' + o.username : ''}`, 'user-name'));
+    card.appendChild(el('div', o.destination, 'user-meta'));
+    card.appendChild(el('div', `${o.status} · Ordered ${o.quantity} · Delivered ${o.delivered} · Remaining ${o.remaining}` +
+      (o.joins === null ? '' : ` · Link joins ${o.joins}`), 'user-meta'));
+    card.appendChild(button('📋 Copy link', 'btn-blue', async () => {
+      if (o.status !== 'active') return copy(o.destination);
+      if (['channel', 'group'].includes(o.campaign_type)) return copy((await api('/admin-api/orders/link', { id: o.id })).link);
+      return copy(o.campaign_type.startsWith('premium') ? o.destination + '?boost' : o.destination);
+    }));
+    return card;
+  }
+
   async function loadOrders() {
     orders.textContent = 'Loading...';
     try {
-      const d = await api('/admin-api/orders');
-      orders.textContent = d.results.length ? '' : 'No active group, channel or view orders.';
-      for (const o of d.results) {
-        const card = el('div', '', 'card');
-        card.appendChild(el('div', `#${o.id} · ${o.campaign_type} · ${o.first_name || o.advertiser_id}${o.username ? ' @' + o.username : ''}`, 'user-name'));
-        card.appendChild(el('div', o.destination, 'user-meta'));
-        card.appendChild(el('div', `Ordered ${o.quantity} · Delivered ${o.delivered} (by admin ${o.byAdmin}) · Remaining ${o.remaining}` +
-          (o.joins === null ? '' : ` · Verified joins ${o.joins}`), 'user-meta'));
-        const row = el('div', '', 'flex');
-        row.appendChild(button('📋 Copy link', 'btn-blue', async () => {
-          if (o.campaign_type === 'views') return copy(o.destination);
-          if (o.campaign_type.startsWith('premium')) return copy(o.destination + '?boost');
-          const r = await api('/admin-api/orders/link', { id: o.id });
-          await copy(r.link);
-        }));
-        if (!o.campaign_type.startsWith('premium')) row.appendChild(button('➕ Add delivered', 'btn-green', async () => {
-          const quantity = Number(prompt(`How many delivered? (remaining ${o.remaining})`));
-          if (!quantity) return;
-          const note = prompt('Where did they come from? (website or source)');
-          if (!note) return;
-          if (!confirm(`Deduct ${(quantity * o.unit_price).toLocaleString()} DRAGON from this order to your balance?`)) return;
-          await api('/admin-api/orders/deliver', { id: o.id, quantity, note });
-          await loadOrders();
-        }));
-        card.appendChild(row);
-        orders.appendChild(card);
+      const d = await api('/admin-api/orders?days=' + orderDays);
+      orders.textContent = '';
+      orders.appendChild(chips([['Today', 1], ['Last 7 days', 7], ['Last 30 days', 30]], orderDays, v => { orderDays = v; loadOrders(); }));
+      if (!d.results.length) orders.appendChild(el('div', 'No orders in this period.', 'card'));
+      for (const [name, types] of CATEGORIES) {
+        const list = d.results.filter(o => types.includes(o.campaign_type));
+        if (!list.length) continue;
+        const group = el('details');
+        group.appendChild(el('summary', `${name} (${list.length})`));
+        list.forEach(o => group.appendChild(orderCard(o)));
+        orders.appendChild(group);
       }
     } catch (e) { orders.textContent = 'Error: ' + e.message; }
   }
