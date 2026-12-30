@@ -140,11 +140,42 @@ async function addDelivery(env, id, quantity, note) {
   );
   await env.DB.batch(steps);
   const left = Math.floor((o.reserved - o.spent - amount) / o.unit_price);
-  await tg(env, "sendMessage", {
-    chat_id: o.advertiser_id,
-    text: `📦 Order #${o.id}: ${quantity} delivered by admin.\nRemaining: ${left}`
-  });
+  if (finished) {
+    const total = Math.round(o.reserved / o.unit_price);
+    const manual = await adminDelivered(env, o.id);
+    await tg(env, "sendMessage", {
+      chat_id: o.advertiser_id,
+      text: `✅ Your order #${o.id} is completed.\nTotal: ${total} (added by admin: ${manual})`
+    });
+  }
   return Response.json({ ok: true, remaining: left });
+}
+
+async function stats(env) {
+  const one = async sql => Number((await env.DB.prepare(sql).first())?.n || 0);
+  const today = `date(created_at) = date('now')`;
+  const sum = like => one(`SELECT COALESCE(SUM(amount), 0) AS n FROM ledger WHERE ${today} AND description LIKE '${like}'`);
+  const top = await env.DB.prepare(`
+    SELECT l.telegram_id, u.first_name, u.username, SUM(l.amount) AS earned
+    FROM ledger l LEFT JOIN users u ON u.telegram_id = l.telegram_id
+    WHERE date(l.created_at) = date('now') AND l.amount > 0 AND l.description LIKE '%reward%'
+    GROUP BY l.telegram_id ORDER BY earned DESC LIMIT 10
+  `).all();
+  return Response.json({
+    cards: [
+      ["New users today", await one(`SELECT COUNT(*) AS n FROM users WHERE date(joined_at) = date('now')`)],
+      ["Active tasks", await one(`SELECT COUNT(*) AS n FROM tasks WHERE status = 'active'`)],
+      ["Active orders", await one(`SELECT COUNT(*) AS n FROM campaigns WHERE status = 'active'`)],
+      ["Orders completed", await one(`SELECT COUNT(*) AS n FROM campaigns WHERE status = 'completed'`)],
+      ["All referrals", await one(`SELECT COUNT(*) AS n FROM referrals`)],
+      ["Referrals today", await one(`SELECT COUNT(*) AS n FROM referrals WHERE ${today}`)],
+      ["Qualified referrals", await one(`SELECT COUNT(*) AS n FROM referrals WHERE reward_status IN ('qualified','paid')`)],
+      ["Earned by users today", await one(`SELECT COALESCE(SUM(amount), 0) AS n FROM ledger WHERE ${today} AND amount > 0 AND description LIKE '%reward%'`)],
+      ["Admin credit today", (await sum('Admin credit%')) + (await sum('Admin bulk credit%'))],
+      ["Admin order income today", await sum('Admin delivery%')]
+    ],
+    top: top.results || []
+  });
 }
 
 async function listChats(env) {
@@ -183,6 +214,7 @@ export async function handleOrdersApi(request, env, path) {
   await setup(env);
   if (path === "/admin-api/orders" && request.method === "GET") return listOrders(env);
   if (path === "/admin-api/chats" && request.method === "GET") return listChats(env);
+  if (path === "/admin-api/orders/stats" && request.method === "GET") return stats(env);
   if (request.method !== "POST") return Response.json({ error: "Not found" }, { status: 404 });
   const body = await request.json();
   if (path === "/admin-api/orders/link") return makeOrderLink(env, Number(body.id));
