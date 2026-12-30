@@ -507,8 +507,8 @@ async function showTaskDetail(env, chatId, user, campaignId, note = "") {
   const statusIcon = c.status === 'active' ? '▶️ In Progress' : c.status === 'paused' ? '⏸ Paused' : c.status === 'completed' ? '✅ Finished' : '❌ Cancelled';
   const unitLabel = c.campaign_type === 'views' ? 'post views' : c.campaign_type === 'reactions' ? 'reactions' : c.campaign_type === 'bot' ? 'bot starts' : c.campaign_type === 'miniapp' ? 'mini app actions' : c.campaign_type === 'premium7' ? 'Premium 7d' : c.campaign_type === 'premium30' ? 'Premium 30d' : 'members';
   const taskDisplay = await env.DB.prepare(`SELECT display_url FROM tasks WHERE campaign_id = ? LIMIT 1`).bind(c.id).first();
-  const postUrl = (taskDisplay?.display_url) || (c.destination.startsWith('http') ? c.destination : 'https://t.me/' + String(c.destination).replace(/^@/, ''));
-  let text = (note ? note + "\n\n" : "") + `📋 <b>Task #${c.id}</b>\nStatus: ${statusIcon}\n• ${fmt(c.quantity)} ${unitLabel}\n• Reward: ${fmt(c.unit_price)} DRAGON/unit\n• Completed: ${fmt(done)}/${fmt(c.quantity)}\n\n🔗 ${esc(c.destination)}`;
+  const postUrl = String(c.campaign_type).startsWith('premium') ? boostView(c.campaign_type, c.destination) : (taskDisplay?.display_url) || (c.destination.startsWith('http') ? c.destination : 'https://t.me/' + String(c.destination).replace(/^@/, ''));
+  let text = (note ? note + "\n\n" : "") + `📋 <b>Task #${c.id}</b>\nStatus: ${statusIcon}\n• ${fmt(c.quantity)} ${unitLabel}\n• Reward: ${fmt(c.unit_price)} DRAGON/unit\n• Completed: ${fmt(done)}/${fmt(c.quantity)}\n\n🔗 ${esc(boostView(c.campaign_type, c.destination))}`;
   const accessLine = (c.campaign_type === 'premium7' || c.campaign_type === 'premium30') ? "\n• Access: Telegram Premium only" : "";
   text = text.replace("\n\n🔗 ", accessLine + "\n\n🔗 ");
   const buttons = [[{ text: "↗️ Show post", url: postUrl }]];
@@ -620,6 +620,11 @@ async function askDestination(env, chatId, campaignType) {
 async function askDescription(env, chatId) { return sendMessage(env, chatId, "📝 <b>Step 3 of 6</b>\n\nDescribe what users will receive or do (5 to 300 characters).", cancelKeyboard()); }
 async function askQuantity(env, chatId) { return sendMessage(env, chatId, `🔢 <b>Step 5 of 6</b>\n\nChoose the number of people (minimum ${SUBSCRIBER_MIN_QTY}).`, { inline_keyboard: [QTY_PRESETS.slice(0, 3).map(n => ({ text: fmt(n), callback_data: "promo_qty_" + n })), QTY_PRESETS.slice(3).map(n => ({ text: fmt(n), callback_data: "promo_qty_" + n })), [{ text: "✏️ Custom quantity", callback_data: "promo_qty_custom" }], [{ text: "✖️ Cancel", callback_data: "promo_cancel" }]] }); }
 
+// Premium boost orders are shown with their boost link
+function boostView(type, destination) {
+  return String(type).startsWith("premium") ? destination + "?boost" : destination;
+}
+
 async function showSummary(env, chatId, user, d) {
   const info = CAMPAIGN_TYPES[d.campaign_type];
   const total = priceFor(d.campaign_type, d.quantity);
@@ -627,7 +632,7 @@ async function showSummary(env, chatId, user, d) {
   const available = Number(balance?.available || 0);
   const enough = available >= total;
   const keyboard = enough ? { inline_keyboard: [[{ text: "✅ Confirm and Publish", callback_data: "promo_confirm" }], [{ text: "✖️ Cancel Campaign", callback_data: "promo_cancel" }]] } : { inline_keyboard: [[{ text: "✖️ Cancel Campaign", callback_data: "promo_cancel" }]] };
-  return sendMessage(env, chatId, "🧾 <b>Order Summary</b>\n\n" + `📌 Type: ${esc(info.label)}\n🔗 Destination: ${esc(d.destination)}\n📝 Description: ${esc(d.description)}\n👥 Quantity: ${fmt(d.quantity)}\n💰 Price per person: ${fmt(info.unit)} DRAGON\n💳 Total: <b>${fmt(total)} DRAGON</b>\n💼 Your available balance: ${fmt(available)} DRAGON\n\n` + (enough ? "Confirm to reserve this amount." : "⚠️ Insufficient balance."), keyboard);
+  return sendMessage(env, chatId, "🧾 <b>Order Summary</b>\n\n" + `📌 Type: ${esc(info.label)}\n🔗 Destination: ${esc(boostView(d.campaign_type, d.destination))}\n📝 Description: ${esc(d.description)}\n👥 Quantity: ${fmt(d.quantity)}\n💰 Price per person: ${fmt(info.unit)} DRAGON\n💳 Total: <b>${fmt(total)} DRAGON</b>\n💼 Your available balance: ${fmt(available)} DRAGON\n\n` + (enough ? "Confirm to reserve this amount." : "⚠️ Insufficient balance."), keyboard);
 }
 
 async function createCampaign(env, chatId, user) {
