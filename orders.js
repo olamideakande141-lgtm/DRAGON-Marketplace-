@@ -151,8 +151,8 @@ async function listChats(env) {
   for (const r of rows.results || []) {
     const chat = await tg(env, "getChat", { chat_id: r.chat_id });
     if (!chat.ok || chat.result.type === "private") continue;
-    const link = await env.DB.prepare(`SELECT link FROM invite_links WHERE chat_id = ?`).bind(String(chat.result.id)).first();
-    results.push({ chat_id: String(chat.result.id), title: chat.result.title, type: chat.result.type, link: link?.link || null });
+    const link = await env.DB.prepare(`SELECT link, created_at FROM invite_links WHERE chat_id = ?`).bind(String(chat.result.id)).first();
+    results.push({ chat_id: String(chat.result.id), title: chat.result.title, type: chat.result.type, link: link?.link || null, created_at: link?.created_at || null });
   }
   return Response.json({ results });
 }
