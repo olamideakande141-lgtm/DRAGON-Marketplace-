@@ -27,19 +27,26 @@ async function openBoosts(env, userId) {
   return rows.results || [];
 }
 
-export async function countBoostTasks(env, user) {
-  return (await openBoosts(env, String(user.id))).length;
+// The front number is every live boost order in the bot, for all users
+export async function countBoostTasks(env) {
+  const row = await env.DB.prepare(`
+    SELECT COUNT(*) AS n
+    FROM tasks t JOIN campaigns c ON c.id = t.campaign_id JOIN campaign_reserves r ON r.campaign_id = c.id
+    WHERE ${PREMIUM} AND t.status = 'active' AND c.status = 'active' AND r.status = 'active'
+      AND r.spent + t.reward <= r.reserved AND c.created_at > datetime('now', ${DAYS})
+  `).first();
+  return Number(row?.n || 0);
 }
 
 export async function showBoostTasks(env, chatId, user) {
+  if (!user.is_premium) return send(env, chatId, "⭐ <b>Only Telegram Premium users can perform boost tasks.</b>");
   const tasks = await openBoosts(env, String(user.id));
   if (!tasks.length) return send(env, chatId, "⚡ <b>Boost</b>\n\nNo tasks available for you right now.");
   const rows = tasks.flatMap(t => [
     [{ text: `⚡ +${fmt(t.reward)} | Boost @${t.chat_username}`, url: `https://t.me/${t.chat_username}?boost` }],
     [{ text: "✅ Check", callback_data: `task_check_${t.id}` }, { text: "🚩 Report", callback_data: `proof_report_${t.id}` }]
   ]);
-  return send(env, chatId, "⚡ <b>Boost</b>\n\n1. Tap the task and boost the channel.\n2. Come back and tap ✅ Check." +
-    (user.is_premium ? "" : "\n\n⭐ Only Telegram Premium users can complete these tasks."),
+  return send(env, chatId, "⚡ <b>Boost</b>\n\n1. Tap the task and boost the channel.\n2. Come back and tap ✅ Check.",
     { inline_keyboard: [...rows, ...back.inline_keyboard] });
 }
 
