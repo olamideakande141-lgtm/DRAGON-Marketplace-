@@ -38,7 +38,7 @@
     .drawer { width:250px; max-width:80%; height:100%; background:var(--card); padding:16px; overflow-y:auto; }
     .drawer button { display:block; text-align:left; margin-bottom:4px; background:none; color:var(--text); font-size:15px; }
     .drawer button.on { background:var(--primary); }
-    .chips { display:flex; gap:8px; margin-bottom:12px; }
+    .chips { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
     .chips button { flex:1; padding:8px 4px; font-size:12px; background:var(--card); color:var(--muted); }
     .chips button.on { background:var(--primary); color:#fff; }
     .line { display:flex; justify-content:space-between; gap:10px; padding:7px 0; border-bottom:1px solid var(--border); font-size:14px; }
@@ -127,7 +127,7 @@
   loadStats();
 
   // Orders, grouped by category
-  let orderDays = 30;
+  let orderDays = 30, orderType = 'All';
   const CATEGORIES = [['📢 Channels', ['channel']], ['👥 Groups', ['group']], ['👁 Views', ['views']],
     ['❤️ Reactions', ['reactions']], ['🤖 Bots and Mini Apps', ['bot', 'miniapp']], ['⚡ Boost', ['premium7', 'premium30']]];
 
@@ -152,10 +152,16 @@
       orders.textContent = '';
       orders.appendChild(chips([['Today', 1], ['Last 7 days', 7], ['Last 30 days', 30]], orderDays, v => { orderDays = v; loadOrders(); }));
       if (!d.results.length) orders.appendChild(el('div', 'No orders in this period.', 'card'));
-      for (const [name, types] of CATEGORIES) {
+      orders.appendChild(chips([['All', 'All'], ...CATEGORIES.map(([name]) => [name, name])], orderType, v => { orderType = v; loadOrders(); }));
+      const shown = CATEGORIES.filter(([name]) => orderType === 'All' || name === orderType);
+      if (d.results.length && !d.results.some(o => shown.some(([, types]) => types.includes(o.campaign_type)))) {
+        orders.appendChild(el('div', 'No orders in this category.', 'card'));
+      }
+      for (const [name, types] of shown) {
         const list = d.results.filter(o => types.includes(o.campaign_type));
         if (!list.length) continue;
         const group = el('details');
+        group.open = orderType !== 'All';
         group.appendChild(el('summary', `${name} (${list.length})`));
         list.forEach(o => group.appendChild(orderCard(o)));
         orders.appendChild(group);
@@ -163,12 +169,25 @@
     } catch (e) { orders.textContent = 'Error: ' + e.message; }
   }
 
+  let chatType = 'all', chatDays = 0;
+  // Link dates are stored in UTC
+  function inPeriod(created) {
+    if (!chatDays) return true;
+    if (!created) return false;
+    if (chatDays === 1) return created.slice(0, 10) === new Date().toISOString().slice(0, 10);
+    return Date.now() - Date.parse(created.replace(' ', 'T') + 'Z') <= chatDays * 86400000;
+  }
+
   async function loadChats() {
     chats.textContent = 'Loading...';
     try {
       const d = await api('/admin-api/chats');
-      chats.textContent = d.results.length ? '' : 'The bot is not in any group or channel yet.';
-      for (const c of d.results) {
+      chats.textContent = '';
+      chats.appendChild(chips([['All', 'all'], ['📢 Channels', 'channel'], ['👥 Groups', 'group']], chatType, v => { chatType = v; loadChats(); }));
+      chats.appendChild(chips([['Any date', 0], ['Today', 1], ['Last 7 days', 7], ['Last 30 days', 30]], chatDays, v => { chatDays = v; loadChats(); }));
+      const list = d.results.filter(c => (chatType === 'all' || (chatType === 'channel' ? c.type === 'channel' : c.type !== 'channel')) && inPeriod(c.created_at));
+      if (!list.length) chats.appendChild(el('div', 'Nothing matches these filters.', 'card'));
+      for (const c of list) {
         const card = el('div', '', 'card');
         card.appendChild(el('div', `${c.title} (${c.type})`, 'user-name'));
         card.appendChild(el('div', c.link || 'No active link', 'user-meta'));
