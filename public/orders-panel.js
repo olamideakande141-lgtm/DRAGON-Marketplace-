@@ -49,6 +49,50 @@
   const orders = addTab('orders', 'Orders', loadOrders);
   const chats = addTab('invites', 'Invite Links', loadChats);
 
+  // Modern button grid instead of the sliding tab bar
+  const style = document.createElement('style');
+  style.textContent = `
+    .tabs { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; overflow:visible; }
+    .tab { display:flex; flex-direction:column; align-items:center; gap:6px; padding:14px 4px; border-radius:16px; font-size:12px; font-weight:700; white-space:normal; text-align:center; background:linear-gradient(160deg,#22304a,#162036); border:1px solid #2b3a57; box-shadow:0 4px 12px rgba(0,0,0,.25); transition:transform .12s; }
+    .tab::before { content:attr(data-icon); font-size:22px; }
+    .tab:active { transform:scale(.95); }
+    .tab.active { background:linear-gradient(160deg,#3b82f6,#6d28d9); border-color:#93c5fd; }
+    button:not(.close-btn) { border-radius:14px; box-shadow:0 4px 12px rgba(0,0,0,.25); transition:transform .12s; }
+    button:active { transform:scale(.96); }
+    .stat { border-radius:16px; background:linear-gradient(160deg,#22304a,#162036); }
+  `;
+  document.head.appendChild(style);
+  const icons = ['📊', '🧾', '🚩', '🎧', '👥', '📢', '📣', '📦', '🔗'];
+  tabs.querySelectorAll('.tab').forEach((t, i) => t.dataset.icon = icons[i] || '⚙️');
+
+  const extra = el('div');
+  document.getElementById('tab-dash').appendChild(extra);
+  tabs.firstElementChild.addEventListener('click', loadStats);
+
+  async function loadStats() {
+    try {
+      const d = await api('/admin-api/orders/stats');
+      extra.textContent = '';
+      const grid = el('div', '', 'grid');
+      for (const [label, value] of d.cards) {
+        const card = el('div', '', 'stat');
+        card.appendChild(el('h3', label));
+        card.appendChild(el('p', Number(value).toLocaleString()));
+        grid.appendChild(card);
+      }
+      extra.appendChild(grid);
+      extra.appendChild(el('h3', '🏆 Top earners today'));
+      if (!d.top.length) extra.appendChild(el('div', 'No earnings yet today.', 'card'));
+      d.top.forEach((u, i) => {
+        const card = el('div', '', 'card');
+        card.appendChild(el('div', `${i + 1}. ${u.first_name || u.telegram_id}${u.username ? ' @' + u.username : ''}`, 'user-name'));
+        card.appendChild(el('div', `${Number(u.earned).toLocaleString()} DRAGON`, 'user-balance'));
+        extra.appendChild(card);
+      });
+    } catch (e) { extra.textContent = 'Error: ' + e.message; }
+  }
+  loadStats();
+
   async function loadOrders() {
     orders.textContent = 'Loading...';
     try {
