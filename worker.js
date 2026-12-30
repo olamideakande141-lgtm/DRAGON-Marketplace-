@@ -241,7 +241,7 @@ const VIEW_WAIT_SEC = 12;
 
 async function liveViewTasks(env) {
   const rows = await env.DB.prepare(`
-    SELECT t.id, t.title, t.chat_username, t.reward, t.message_id
+    SELECT t.id, t.title, t.chat_username, t.reward, t.message_id, c.advertiser_id
     FROM tasks t JOIN campaigns c ON c.id = t.campaign_id JOIN campaign_reserves r ON r.campaign_id = c.id
     WHERE t.status = 'active' AND t.kind = 'view' AND c.status = 'active' AND r.status = 'active'
       AND r.spent + t.reward <= r.reserved
@@ -306,6 +306,7 @@ async function handleViewCallback(env, chatId, user, data, ctx) {
     const tasks = await liveViewTasks(env);
     const open = [];
     for (const t of tasks) {
+      if (String(t.advertiser_id) === uid) continue;
       const done = await env.DB.prepare(`SELECT 1 FROM view_claims WHERE task_id = ? AND telegram_id = ?`).bind(t.id, uid).first();
       if (!done) open.push(t);
     }
