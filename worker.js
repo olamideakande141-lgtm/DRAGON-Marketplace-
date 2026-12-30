@@ -9,6 +9,7 @@ import {
   promptReport, receiveReportReason, handleAdvertiserCallback, receiveRejectReason 
 } from "./verify.js";
 import { handleSupportWebhook } from "./support-webhook.js";
+import { askReferral, skipReferral, saveReferral, listBotTasks } from "./botlink.js";
 import { recordOrderJoin } from "./orders.js";
 import { showBoostTasks, checkBoost, expireBoosts } from "./boost.js";
 import { handleInviteCommand } from "./invites.js";
@@ -755,6 +756,10 @@ async function handlePromoCallback(env, chatId, user, data) {
     await saveDraft(env, user.id, { step: "destination", campaign_type: key });
     return askDestination(env, chatId, key);
   }
+  if (data === "promo_refskip") {
+    if (draft?.step !== "referral_link") return showPromoteMainMenu(env, chatId, user);
+    return skipReferral(env, chatId, user, draft);
+  }
   if (data === "promo_qty_custom") { if (!draft) return showPromoteMainMenu(env, chatId, user); await saveDraft(env, user.id, { ...draft, step: "quantity_custom" }); return sendMessage(env, chatId, `Type the number of people (min ${SUBSCRIBER_MIN_QTY}).`, cancelKeyboard()); }
   if (data.startsWith("promo_qty_")) {
     const n = Number(data.replace("promo_qty_", ""));
@@ -830,10 +835,15 @@ async function handleDraftText(env, chatId, user, draft, text) {
       const parsed = parsePostDestination(normalized);
       if (!parsed) return sendMessage(env, chatId, "❌ Forward the post or send a link like <code>t.me/yourchannel/42</code>", cancelKeyboard());
     }
+    if (draft.campaign_type === "bot" || draft.campaign_type === "miniapp") {
+      await saveDraft(env, user.id, { ...draft, step: "referral_link", destination: normalized });
+      return askReferral(env, chatId, draft.campaign_type);
+    }
     const boostUrl = rawBoostLink(text);
     await saveDraft(env, user.id, { ...draft, step: "description", destination: normalized, boost_url: boostUrl });
     return askDescription(env, chatId);
   }
+  if (draft.step === "referral_link") return saveReferral(env, chatId, user, draft, text);
   if (draft.step === "description") {
     if (text.length < 5 || text.length > 300) return sendMessage(env, chatId, "❌ Description must be 5 to 300 characters.", cancelKeyboard());
     if (draft.campaign_type === "bot" || draft.campaign_type === "miniapp") return startProofUpload(env, chatId, user, { ...draft, step: "description", description: text });
@@ -967,6 +977,8 @@ async function handleCallback(env, callback, ctx) {
     const blockedUntil = await earnBlockedUntil(env, user.id);
     if (blockedUntil) return sendMessage(env, chatId, earnBlockText(blockedUntil));
   }
+  if (data === "earn_cat_bots_ordinary") return listBotTasks(env, chatId, user);
+  if (data === "earn_cat_miniapp" || data === "earn_cat_bots_webapp") return listBotTasks(env, chatId, user, "miniapp_action");
   if (data === "earn_cat_boost") return showBoostTasks(env, chatId, user);
   if (data.startsWith("task_check_") && await checkBoost(env, chatId, user, data.replace("task_check_", ""))) return;
   if (data.startsWith("earn_cat_")) return showCategory(env, chatId, user, data.replace("earn_cat_", ""));
