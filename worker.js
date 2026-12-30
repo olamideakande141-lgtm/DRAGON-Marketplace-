@@ -513,6 +513,8 @@ async function showTaskDetail(env, chatId, user, campaignId, note = "") {
   let text = (note ? note + "\n\n" : "") + `📋 <b>Task #${c.id}</b>\nStatus: ${statusIcon}\n• ${fmt(c.quantity)} ${unitLabel}\n• Reward: ${fmt(c.unit_price)} DRAGON/unit\n• Completed: ${fmt(done)}/${fmt(c.quantity)}\n\n🔗 ${esc(boostView(c.campaign_type, c.destination))}`;
   const accessLine = (c.campaign_type === 'premium7' || c.campaign_type === 'premium30') ? "\n• Access: Telegram Premium only" : "";
   text = text.replace("\n\n🔗 ", accessLine + "\n\n🔗 ");
+  const added = await env.DB.prepare(`SELECT COALESCE(SUM(quantity), 0) AS n FROM admin_deliveries WHERE campaign_id = ?`).bind(c.id).first().catch(() => null);
+  if (added?.n) text += `\n\nAdded by admin: ${fmt(added.n)}`;
   const buttons = [[{ text: "↗️ Show post", url: postUrl }]];
   const isJoinType = c.campaign_type === 'channel' || c.campaign_type === 'group' || c.campaign_type === 'premium7' || c.campaign_type === 'premium30';
   const isProofType = c.campaign_type === 'bot' || c.campaign_type === 'miniapp' || c.campaign_type === 'reactions';
