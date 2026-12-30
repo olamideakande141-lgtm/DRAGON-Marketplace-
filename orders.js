@@ -145,6 +145,37 @@ async function stats(env, days) {
   });
 }
 
+// Manual delivery: only unpaid joins through the order link, with no messages sent
+async function addDelivery(env, id, quantity) {
+  const o = await getOrder(env, id);
+  if (!o || o.status !== "active" || !["channel", "group"].includes(o.campaign_type)) return bad("Only active group and channel orders.");
+  if (!Number.isSafeInteger(quantity) || quantity <= 0) return bad("Enter a whole number above 0.");
+  const free = (await verifiedJoins(env, o.id)) - (await adminDelivered(env, o.id));
+  if (quantity > free) return bad(`Only ${Math.max(free, 0)} unpaid joins through this order's link.`);
+  const amount = quantity * Number(o.unit_price);
+  const spend = await env.DB.prepare(`UPDATE campaign_reserves SET spent = spent + ? WHERE campaign_id = ? AND status = 'active' AND spent + ? <= reserved`)
+    .bind(amount, o.id, amount).run();
+  if (spend.meta?.changes !== 1) return bad("That is more than the order has remaining.");
+
+  const log = (user, value, text) => env.DB.prepare(`INSERT INTO ledger (telegram_id, amount, description, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`).bind(user, value, text);
+  const steps = [
+    env.DB.prepare(`UPDATE balances SET reserved = reserved - ? WHERE telegram_id = ?`).bind(amount, String(o.advertiser_id)),
+    env.DB.prepare(`INSERT OR IGNORE INTO balances (telegram_id) VALUES (?)`).bind(OWNER_ID),
+    env.DB.prepare(`UPDATE balances SET available = available + ? WHERE telegram_id = ?`).bind(amount, OWNER_ID),
+    log(OWNER_ID, amount, `Admin delivery for order #${o.id}`),
+    log(String(o.advertiser_id), 0, `Order #${o.id}: ${quantity} joins added by admin`),
+    env.DB.prepare(`INSERT INTO admin_deliveries (campaign_id, quantity, amount, note, created_at) VALUES (?, ?, ?, 'order link joins', CURRENT_TIMESTAMP)`)
+      .bind(o.id, quantity, amount)
+  ];
+  if (o.spent + amount >= o.reserved) steps.push(
+    env.DB.prepare(`UPDATE campaign_reserves SET status = 'completed' WHERE campaign_id = ?`).bind(o.id),
+    env.DB.prepare(`UPDATE campaigns SET status = 'completed' WHERE id = ?`).bind(o.id),
+    env.DB.prepare(`UPDATE tasks SET status = 'completed' WHERE campaign_id = ?`).bind(o.id)
+  );
+  await env.DB.batch(steps);
+  return Response.json({ ok: true });
+}
+
 async function listChats(env) {
   const rows = await env.DB.prepare(`SELECT chat_id FROM bot_chats ORDER BY chat_id LIMIT 30`).all();
   const results = [];
@@ -184,6 +215,7 @@ export async function handleOrdersApi(request, env, path) {
   if (path === "/admin-api/orders/stats" && request.method === "GET") return stats(env, Number(new URL(request.url).searchParams.get("days") ?? 1));
   if (request.method !== "POST") return Response.json({ error: "Not found" }, { status: 404 });
   const body = await request.json();
+  if (path === "/admin-api/orders/deliver") return addDelivery(env, Number(body.id), Number(body.quantity));
   if (path === "/admin-api/orders/link") return makeOrderLink(env, Number(body.id));
   if (path === "/admin-api/chats/create") return chatLink(env, String(body.chat_id), false);
   if (path === "/admin-api/chats/revoke") return chatLink(env, String(body.chat_id), true);
