@@ -142,6 +142,15 @@
       if (['channel', 'group'].includes(o.campaign_type)) return copy((await api('/admin-api/orders/link', { id: o.id })).link);
       return copy(o.campaign_type.startsWith('premium') ? o.destination + '?boost' : o.destination);
     }));
+    if (o.status === 'active' && ['channel', 'group'].includes(o.campaign_type)) {
+      card.appendChild(button('➕ Add delivered', 'btn-green', async () => {
+        const quantity = Number(prompt(`How many delivered? (remaining ${o.remaining})`));
+        if (!quantity) return;
+        if (!confirm(`Move ${(quantity * o.unit_price).toLocaleString()} DRAGON from this order to your balance?`)) return;
+        await api('/admin-api/orders/deliver', { id: o.id, quantity });
+        await loadOrders();
+      }));
+    }
     return card;
   }
 
