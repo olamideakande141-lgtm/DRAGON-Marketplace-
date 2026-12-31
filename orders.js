@@ -11,6 +11,8 @@ async function tg(env, method, data) {
 
 async function setup(env) {
   await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS hidden_proofs (submission_id INTEGER PRIMARY KEY)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS completion_notices (campaign_id INTEGER PRIMARY KEY)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS invite_links (chat_id TEXT PRIMARY KEY, title TEXT, link TEXT NOT NULL, created_at TEXT)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS order_links (campaign_id INTEGER PRIMARY KEY, chat_id TEXT, link TEXT)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS order_joins (campaign_id INTEGER, user_id TEXT, PRIMARY KEY (campaign_id, user_id))`),
@@ -85,9 +87,53 @@ async function listProofs(env, status) {
            c.advertiser_id, p.instructions, p.reference_screenshots
     FROM task_submissions s JOIN tasks t ON t.id = s.task_id JOIN campaigns c ON c.id = t.campaign_id
     LEFT JOIN task_proofs p ON p.task_id = s.task_id
-    WHERE ${where} ORDER BY s.id DESC LIMIT 30
+    WHERE ${where} AND s.id NOT IN (SELECT submission_id FROM hidden_proofs)
+    ORDER BY s.id DESC LIMIT 30
   `).all();
   return Response.json({ results: rows.results || [] });
+}
+
+// Screenshots were sent to the main bot, so they are read with its token
+async function proofFile(env, fileId) {
+  const f = await tg(env, "getFile", { file_id: fileId });
+  if (!f.ok) return bad("File not found.");
+  const r = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${f.result.file_path}`);
+  if (!r.ok) return bad("Could not download the file.");
+  return new Response(r.body, { headers: { "Content-Type": "image/jpeg" } });
+}
+
+// Removes a finished proof from the panel. The record stays, so it cannot be paid twice
+async function deleteProof(env, id) {
+  const s = await env.DB.prepare(`SELECT status FROM task_submissions WHERE id = ?`).bind(id).first();
+  if (!s || !["credited", "rejected"].includes(s.status)) return bad("Only paid or rejected proofs can be deleted.");
+  await env.DB.prepare(`INSERT OR IGNORE INTO hidden_proofs (submission_id) VALUES (?)`).bind(id).run();
+  return Response.json({ ok: true });
+}
+
+// Runs on the cron: tells each advertiser once when an order is fully delivered
+export async function notifyCompleted(env) {
+  await setup(env);
+  const done = `FROM campaigns c JOIN campaign_reserves r ON r.campaign_id = c.id WHERE c.status = 'completed' AND r.spent >= r.reserved`;
+  const started = await env.DB.prepare(`SELECT 1 FROM completion_notices WHERE campaign_id = 0`).first();
+  if (!started) {
+    // First run: orders finished before today's update are not announced
+    await env.DB.batch([
+      env.DB.prepare(`INSERT OR IGNORE INTO completion_notices (campaign_id) SELECT c.id ${done}`),
+      env.DB.prepare(`INSERT OR IGNORE INTO completion_notices (campaign_id) VALUES (0)`)
+    ]);
+    return;
+  }
+  const rows = await env.DB.prepare(`SELECT c.id, c.advertiser_id, c.quantity ${done}
+    AND c.id NOT IN (SELECT campaign_id FROM completion_notices) LIMIT 20`).all();
+  for (const c of rows.results || []) {
+    const claim = await env.DB.prepare(`INSERT OR IGNORE INTO completion_notices (campaign_id) VALUES (?)`).bind(c.id).run();
+    if (claim.meta?.changes !== 1) continue;
+    const manual = await adminDelivered(env, c.id);
+    await tg(env, "sendMessage", {
+      chat_id: c.advertiser_id,
+      text: `✅ Your order #${c.id} is completed.\nTotal delivered: ${c.quantity}` + (manual ? ` (added by admin: ${manual})` : "")
+    });
+  }
 }
 
 async function listOrders(env, days, range) {
@@ -235,10 +281,12 @@ export async function handleOrdersApi(request, env, path) {
   if (path === "/admin-api/orders" && request.method === "GET") return listOrders(env, Number(new URL(request.url).searchParams.get("days")) || 30, dateRange(new URL(request.url).searchParams));
   if (path === "/admin-api/chats" && request.method === "GET") return listChats(env);
   if (path === "/admin-api/orders/stats" && request.method === "GET") return stats(env, Number(new URL(request.url).searchParams.get("days") ?? 1), dateRange(new URL(request.url).searchParams));
+  if (path === "/admin-api/orders/file" && request.method === "GET") return proofFile(env, new URL(request.url).searchParams.get("id") || "");
   if (path === "/admin-api/orders/proofs" && request.method === "GET") return listProofs(env, new URL(request.url).searchParams.get("status"));
   if (request.method !== "POST") return Response.json({ error: "Not found" }, { status: 404 });
   const body = await request.json();
   if (path === "/admin-api/orders/deliver") return addDelivery(env, Number(body.id), Number(body.quantity));
+  if (path === "/admin-api/orders/proofs/delete") return deleteProof(env, Number(body.id));
   if (path === "/admin-api/orders/link") return makeOrderLink(env, Number(body.id));
   if (path === "/admin-api/chats/create") return chatLink(env, String(body.chat_id), false);
   if (path === "/admin-api/chats/revoke") return chatLink(env, String(body.chat_id), true);
