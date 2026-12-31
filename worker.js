@@ -10,7 +10,7 @@ import {
 } from "./verify.js";
 import { handleSupportWebhook } from "./support-webhook.js";
 import { askReferral, skipReferral, saveReferral, listBotTasks } from "./botlink.js";
-import { recordOrderJoin } from "./orders.js";
+import { recordOrderJoin, notifyCompleted } from "./orders.js";
 import { showBoostTasks, checkBoost, expireBoosts } from "./boost.js";
 import { handleInviteCommand } from "./invites.js";
 
@@ -1184,6 +1184,6 @@ export default {
     return new Response("DRAGON Marketplace is running.");
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(Promise.all([runMembershipSweep(env), sweepExpiredSubmissions(env), expireBoosts(env)]));
+    ctx.waitUntil(Promise.all([runMembershipSweep(env), sweepExpiredSubmissions(env), expireBoosts(env), notifyCompleted(env)]));
   }
 };
