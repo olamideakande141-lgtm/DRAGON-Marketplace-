@@ -11,6 +11,7 @@ async function tg(env, method, data) {
 
 async function setup(env) {
   await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS banned_users (telegram_id TEXT PRIMARY KEY, reason TEXT, created_at TEXT)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS hidden_proofs (submission_id INTEGER PRIMARY KEY)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS completion_notices (campaign_id INTEGER PRIMARY KEY)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS invite_links (chat_id TEXT PRIMARY KEY, title TEXT, link TEXT NOT NULL, created_at TEXT)`),
@@ -80,8 +81,9 @@ function dateRange(params) {
 }
 
 async function listProofs(env, status) {
-  const allowed = ["pending_advertiser", "pending_admin", "escalated", "pending", "credited", "rejected"];
-  const where = allowed.includes(status) ? `s.status = '${status}'` : "1 = 1";
+  // Only proofs that need the admin: submitted by the advertiser, or escalated
+  const where = status === "escalated" ? "s.status = 'escalated'"
+    : status === "pending_admin" ? "s.status = 'pending_admin'" : "s.status IN ('pending_admin', 'escalated')";
   const rows = await env.DB.prepare(`
     SELECT s.id, s.task_id, s.telegram_id, s.status, s.proof_file_id, t.title, t.reward,
            c.advertiser_id, p.instructions, p.reference_screenshots
@@ -134,6 +136,18 @@ export async function notifyCompleted(env) {
       text: `✅ Your order #${c.id} is completed.\nTotal delivered: ${c.quantity}` + (manual ? ` (added by admin: ${manual})` : "")
     });
   }
+}
+
+async function setBan(env, id, ban, reason) {
+  if (!id || id === OWNER_ID) return bad("This user cannot be banned.");
+  if (!ban) {
+    await env.DB.prepare(`DELETE FROM banned_users WHERE telegram_id = ?`).bind(id).run();
+    return Response.json({ banned: false });
+  }
+  if (reason.length < 3) return bad("Enter a reason (min 3 characters).");
+  await env.DB.prepare(`INSERT OR REPLACE INTO banned_users (telegram_id, reason, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)`).bind(id, reason).run();
+  await tg(env, "sendMessage", { chat_id: id, text: "⛔ You have been banned.\nReason: " + reason });
+  return Response.json({ banned: true });
 }
 
 async function listOrders(env, days, range) {
@@ -281,12 +295,17 @@ export async function handleOrdersApi(request, env, path) {
   if (path === "/admin-api/orders" && request.method === "GET") return listOrders(env, Number(new URL(request.url).searchParams.get("days")) || 30, dateRange(new URL(request.url).searchParams));
   if (path === "/admin-api/chats" && request.method === "GET") return listChats(env);
   if (path === "/admin-api/orders/stats" && request.method === "GET") return stats(env, Number(new URL(request.url).searchParams.get("days") ?? 1), dateRange(new URL(request.url).searchParams));
+  if (path === "/admin-api/orders/ban" && request.method === "GET") {
+    const row = await env.DB.prepare(`SELECT 1 FROM banned_users WHERE telegram_id = ?`).bind(new URL(request.url).searchParams.get("id") || "").first();
+    return Response.json({ banned: !!row });
+  }
   if (path === "/admin-api/orders/file" && request.method === "GET") return proofFile(env, new URL(request.url).searchParams.get("id") || "");
   if (path === "/admin-api/orders/proofs" && request.method === "GET") return listProofs(env, new URL(request.url).searchParams.get("status"));
   if (request.method !== "POST") return Response.json({ error: "Not found" }, { status: 404 });
   const body = await request.json();
   if (path === "/admin-api/orders/deliver") return addDelivery(env, Number(body.id), Number(body.quantity));
   if (path === "/admin-api/orders/proofs/delete") return deleteProof(env, Number(body.id));
+  if (path === "/admin-api/orders/ban") return setBan(env, String(body.id || ""), !!body.ban, String(body.reason || "").trim());
   if (path === "/admin-api/orders/link") return makeOrderLink(env, Number(body.id));
   if (path === "/admin-api/chats/create") return chatLink(env, String(body.chat_id), false);
   if (path === "/admin-api/chats/revoke") return chatLink(env, String(body.chat_id), true);
