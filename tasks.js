@@ -176,8 +176,10 @@ export async function showEarnMenu(env, chatId, user) {
       continue;
     }
 
-    if (key === "bots" || key === "miniapp") {
-      counts[key] = (await openProofTasksFor(env, user, cat.kind)).length;
+    if (key === "miniapp") continue; // shown inside Bots
+
+    if (key === "bots") {
+      counts[key] = (await liveCount(env, "bot_start")) + (await liveCount(env, "miniapp_action"));
       continue;
     }
 
@@ -195,14 +197,11 @@ export async function showEarnMenu(env, chatId, user) {
       ],
       [
         { text: `👁 Views · ${counts.views}`, callback_data: "earn_views" },
-        { text: `❤️ Reactions · ${counts.reactions}`, callback_data: "earn_cat_reactions" }
+        { text: `🤖 Bots · ${counts.bots}`, callback_data: "earn_cat_bots" }
       ],
       [
-        { text: `🤖 Bots · ${counts.bots}`, callback_data: "earn_cat_bots" },
-        { text: `🧩 Mini Apps · ${counts.miniapp}`, callback_data: "earn_cat_miniapp" }
-      ],
-      [
-        { text: `⚡ Boost · ${counts.boost} ⭐`, callback_data: "earn_cat_boost" }
+        { text: `❤️ Reactions · ${counts.reactions}`, callback_data: "earn_cat_reactions" },
+        { text: `⚡ Boost · ${counts.boost}`, callback_data: "earn_cat_boost" }
       ]
     ]
   };
@@ -215,14 +214,32 @@ export async function showEarnMenu(env, chatId, user) {
   );
 }
 
+// Every live bot order of one kind
+async function liveCount(env, kind) {
+  const row = await env.DB.prepare(`
+    SELECT COUNT(*) AS n
+    FROM tasks t JOIN campaigns c ON c.id = t.campaign_id JOIN campaign_reserves r ON r.campaign_id = c.id
+    WHERE t.status = 'active' AND t.kind = ? AND c.status = 'active' AND r.status = 'active'
+      AND r.spent + t.reward <= r.reserved
+  `).bind(kind).first();
+  return Number(row?.n || 0);
+}
+
 async function showBotsMenu(env, chatId) {
+  const standard = await liveCount(env, "bot_start");
+  const webApp = await liveCount(env, "miniapp_action");
   return send(env, chatId,
-    "🤖 <b>Choose a bot task type</b>\n\nPick the type of bot task you want to do.",
+    "<b>Choose a task category:</b>\n\n" +
+    `🤖 <b>Standard bots — ${fmt(standard)}</b> · 2,500 DRAGON\nRegular Telegram bots, launch only.\n\n` +
+    `📱 <b>Web App bots — ${fmt(webApp)}</b> · 3,000 DRAGON\nOpen a mini app in Telegram.\n\n` +
+    "➕ <b>With extra conditions — coming soon</b>\nBesides Start you complete actions, such as passing a captcha or subscribing to sponsors.",
     { inline_keyboard: [
-      [{ text: "🤖 Ordinary Bots · 2,500 DRAGON", callback_data: "earn_cat_bots_ordinary" }],
-      [{ text: "🌐 Bots with Web App · 3,000 DRAGON", callback_data: "earn_cat_bots_webapp" }],
+      [
+        { text: "🤖 Ordinary Bots", callback_data: "earn_cat_bots_ordinary" },
+        { text: "📱 Bots with Web App", callback_data: "earn_cat_bots_webapp" }
+      ],
       [{ text: "➕ With additional conditions", callback_data: "earn_cat_bots_conditions" }],
-      [{ text: "⬅️ Back to categories", callback_data: "earn_back" }]
+      [{ text: "⬅️ Back", callback_data: "earn_back" }]
     ]});
 }
 
