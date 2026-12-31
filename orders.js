@@ -70,11 +70,32 @@ async function getOrder(env, id) {
   `).bind(id).first();
 }
 
-async function listOrders(env, days) {
+// Dates from the panel are only used when they look like YYYY-MM-DD
+function dateRange(params) {
+  const ok = d => /^\d{4}-\d{2}-\d{2}$/.test(d || "");
+  const from = params.get("from"), to = params.get("to");
+  return ok(from) && ok(to) ? { from, to } : null;
+}
+
+async function listProofs(env, status) {
+  const allowed = ["pending_advertiser", "pending_admin", "escalated", "pending", "credited", "rejected"];
+  const where = allowed.includes(status) ? `s.status = '${status}'` : "1 = 1";
+  const rows = await env.DB.prepare(`
+    SELECT s.id, s.task_id, s.telegram_id, s.status, s.proof_file_id, t.title, t.reward,
+           c.advertiser_id, p.instructions, p.reference_screenshots
+    FROM task_submissions s JOIN tasks t ON t.id = s.task_id JOIN campaigns c ON c.id = t.campaign_id
+    LEFT JOIN task_proofs p ON p.task_id = s.task_id
+    WHERE ${where} ORDER BY s.id DESC LIMIT 30
+  `).all();
+  return Response.json({ results: rows.results || [] });
+}
+
+async function listOrders(env, days, range) {
   const since = days === 1 ? `date(c.created_at) = date('now')`
     : `c.created_at >= datetime('now', '-${days === 7 ? 7 : 30} days')`;
   const rows = await env.DB.prepare(`
-    SELECT c.id FROM campaigns c WHERE c.status != 'cancelled' AND ${since}
+    SELECT c.id FROM campaigns c WHERE c.status IN ('active','paused')
+    AND ${range ? `date(c.created_at) BETWEEN '${range.from}' AND '${range.to}' AND c.created_at >= datetime('now', '-30 days')` : since}
     ORDER BY c.id DESC LIMIT 60
   `).all();
   const results = [];
@@ -107,9 +128,10 @@ async function makeOrderLink(env, id) {
   return Response.json({ link: made.result.invite_link });
 }
 
-async function stats(env, days) {
+async function stats(env, days, dates) {
   const one = async sql => Number((await env.DB.prepare(sql).first())?.n || 0);
-  const range = col => days === 1 ? `date(${col}) = date('now')`
+  const range = col => dates ? `date(${col}) BETWEEN '${dates.from}' AND '${dates.to}'`
+    : days === 1 ? `date(${col}) = date('now')`
     : days ? `${col} >= datetime('now', '-${days === 7 ? 7 : 30} days')` : `1 = 1`;
   const sum = where => one(`SELECT COALESCE(SUM(amount), 0) AS n FROM ledger WHERE ${range('created_at')} AND ${where}`);
   const top = await env.DB.prepare(`
@@ -210,9 +232,10 @@ async function chatLink(env, chatId, revoke) {
 // Called from admin.js after the owner check
 export async function handleOrdersApi(request, env, path) {
   await setup(env);
-  if (path === "/admin-api/orders" && request.method === "GET") return listOrders(env, Number(new URL(request.url).searchParams.get("days")) || 30);
+  if (path === "/admin-api/orders" && request.method === "GET") return listOrders(env, Number(new URL(request.url).searchParams.get("days")) || 30, dateRange(new URL(request.url).searchParams));
   if (path === "/admin-api/chats" && request.method === "GET") return listChats(env);
-  if (path === "/admin-api/orders/stats" && request.method === "GET") return stats(env, Number(new URL(request.url).searchParams.get("days") ?? 1));
+  if (path === "/admin-api/orders/stats" && request.method === "GET") return stats(env, Number(new URL(request.url).searchParams.get("days") ?? 1), dateRange(new URL(request.url).searchParams));
+  if (path === "/admin-api/orders/proofs" && request.method === "GET") return listProofs(env, new URL(request.url).searchParams.get("status"));
   if (request.method !== "POST") return Response.json({ error: "Not found" }, { status: 404 });
   const body = await request.json();
   if (path === "/admin-api/orders/deliver") return addDelivery(env, Number(body.id), Number(body.quantity));
