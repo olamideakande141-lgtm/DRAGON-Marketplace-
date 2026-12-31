@@ -149,11 +149,44 @@
   }
   loadStats();
 
+  // Ban button in the user window
+  const banButton = el('button', '⛔ Ban user', 'btn-red');
+  banButton.style.marginBottom = '12px';
+  document.querySelector('#user-modal .action-grid').after(banButton);
+  let banned = false;
+  const showBan = value => { banned = value; banButton.textContent = value ? '♻️ Unban user' : '⛔ Ban user'; };
+
+  const openUser = window.openUserModal;
+  window.openUserModal = async id => {
+    showBan(false);
+    await openUser(id);
+    try { showBan((await api('/admin-api/orders/ban?id=' + id)).banned); } catch {}
+  };
+  banButton.onclick = async () => {
+    const reason = document.getElementById('modal-reason').value.trim();
+    if (!banned && reason.length < 3) return alert('Type the reason in the Reason box first.');
+    if (!confirm(banned ? 'Unban this user?' : 'Ban this user from the whole bot?')) return;
+    try { showBan((await api('/admin-api/orders/ban', { id: currentUserId, ban: !banned, reason })).banned); }
+    catch (e) { alert(e.message); }
+  };
+
   // Proofs: the advertiser's examples next to the earner's screenshot
   const status = document.getElementById('proof-status');
   status.innerHTML = '';
-  [['all', 'All proofs'], ['pending_advertiser', 'Waiting for advertiser'], ['pending_admin', 'Submitted by advertiser'],
-   ['escalated', 'Escalated'], ['credited', 'Paid'], ['rejected', 'Rejected']].forEach(([value, label]) => status.add(new Option(label, value)));
+  [['both', 'Submitted and escalated'], ['pending_admin', 'Submitted by advertiser'], ['escalated', 'Escalated']]
+    .forEach(([value, label]) => status.add(new Option(label, value)));
+
+  // Tap a screenshot to see it full screen, tap again to close
+  function zoom(src) {
+    const bg = el('div', '', 'drawer-bg');
+    bg.style.zIndex = 2000;
+    const big = el('img');
+    big.src = src;
+    big.style.cssText = 'width:100%;height:100%;object-fit:contain';
+    bg.appendChild(big);
+    bg.onclick = () => bg.remove();
+    document.body.appendChild(bg);
+  }
 
   // Screenshots need the admin login header, so they are fetched and then shown
   async function picture(box, label, fileId) {
@@ -164,6 +197,7 @@
       const res = await fetch('/admin-api/orders/file?id=' + encodeURIComponent(fileId), { headers: { 'X-Telegram-Init-Data': initData } });
       if (!res.ok) throw new Error();
       img.src = URL.createObjectURL(await res.blob());
+      img.onclick = () => zoom(img.src);
     } catch { img.replaceWith(el('div', 'Could not load this image.', 'user-meta')); }
   }
 
@@ -187,13 +221,6 @@
           row.appendChild(button('Approve & Pay', 'btn-green', () => approveSub(s.id)));
           row.appendChild(button('Reject', 'btn-red', () => rejectSub(s.id)));
           card.appendChild(row);
-        }
-        if (['credited', 'rejected'].includes(s.status)) {
-          card.appendChild(button('🗑 Delete', 'btn-red', async () => {
-            if (!confirm('Delete this proof from the panel?')) return;
-            await api('/admin-api/orders/proofs/delete', { id: s.id });
-            card.remove();
-          }));
         }
         box.appendChild(card);
       }
