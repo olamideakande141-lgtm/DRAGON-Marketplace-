@@ -719,6 +719,9 @@ function pricingText() {
 }
 
 async function handlePromoCallback(env, chatId, user, data) {
+  if (/^promo_(new|type_|confirm|add_funds_|resume_|qty_|refskip|proof_done)/.test(data) && await isSuspended(env, user.id)) {
+    return sendMessage(env, chatId, NO_PROMOTE);
+  }
   if (data.startsWith("promo_camp_cancel_")) return cancelCampaign(env, chatId, user, data.replace("promo_camp_cancel_", ""));
   if (data === "promo_menu" || data === "promo_mytasks") {
     await deleteDraft(env, user.id);
@@ -795,6 +798,10 @@ async function checkChatForPromotion(env, destination, advertiserId) {
 }
 
 async function handleDraftText(env, chatId, user, draft, text) {
+  if (await isSuspended(env, user.id)) {
+    await deleteDraft(env, user.id);
+    return sendMessage(env, chatId, NO_PROMOTE);
+  }
   if (draft.step === "edit_add_funds") {
     const n = Number(text.replace(/[,\s]/g, ""));
     if (!Number.isInteger(n) || n < 1 || n > 1000000) return sendMessage(env, chatId, "❌ Enter a whole number above 0.", cancelKeyboard());
@@ -904,7 +911,21 @@ async function claimWelcomeBonus(env, chatId, user) {
 }
 
 // ---------- MAIN ACTIONS ----------
+// Banned users cannot use the bot. Suspended users can earn but cannot promote
+async function isBanned(env, userId) {
+  const row = await env.DB.prepare(`SELECT 1 FROM banned_users WHERE telegram_id = ?`).bind(String(userId)).first().catch(() => null);
+  return !!row;
+}
+
+async function isSuspended(env, userId) {
+  const row = await env.DB.prepare(`SELECT status FROM users WHERE telegram_id = ?`).bind(String(userId)).first();
+  return row?.status === "suspended";
+}
+
+const NO_PROMOTE = "🚫 Your account is suspended, so you can't promote. You can still earn.";
+
 async function handleAction(env, chatId, user, action) {
+  if (action === "promote" && await isSuspended(env, user.id)) return sendMessage(env, chatId, NO_PROMOTE);
   if (action === "menu") return showHome(env, chatId, user.id, user.first_name);
   if (action === "promote") return showPromoteMainMenu(env, chatId, user);
   if (action === "balance") {
@@ -958,6 +979,7 @@ async function handleCallback(env, callback, ctx) {
   const messageId = callback.message.message_id;
   const user = callback.from;
   await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
+  if (await isBanned(env, user.id)) return sendMessage(env, chatId, "⛔ You are banned.");
   if (messageId) await deleteMessage(env, chatId, messageId);
 
   if (String(user.id) === OWNER_ID && (data.startsWith("adm_") || data.startsWith("bc_"))) {
@@ -995,6 +1017,7 @@ async function handleMessage(env, message, ctx) {
   const chatId = message.chat.id;
   const user = message.from;
   if (!user) return;
+  if (await isBanned(env, user.id)) return sendMessage(env, chatId, "⛔ You are banned.");
 
   if (String(user.id) === OWNER_ID && message.chat.type === "private" && message.text) {
     if (await handleInviteCommand(env, chatId, message.text.trim())) return;
@@ -1102,6 +1125,7 @@ async function identifyUser(request, env) {
 async function handleApi(request, env) {
   const id = await identifyUser(request, env);
   if (!id) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  if (await isBanned(env, id)) return Response.json({ error: "Banned" }, { status: 403 });
   const url = new URL(request.url);
   if (url.pathname === "/api/me") {
     const balance = await getBalance(env, id);
