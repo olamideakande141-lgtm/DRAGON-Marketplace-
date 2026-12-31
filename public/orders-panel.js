@@ -161,7 +161,7 @@
     const img = el('img', '', 'proof-img');
     box.appendChild(img);
     try {
-      const res = await fetch('/admin-api/file?file_id=' + encodeURIComponent(fileId), { headers: { 'X-Telegram-Init-Data': initData } });
+      const res = await fetch('/admin-api/orders/file?id=' + encodeURIComponent(fileId), { headers: { 'X-Telegram-Init-Data': initData } });
       if (!res.ok) throw new Error();
       img.src = URL.createObjectURL(await res.blob());
     } catch { img.replaceWith(el('div', 'Could not load this image.', 'user-meta')); }
@@ -187,6 +187,13 @@
           row.appendChild(button('Approve & Pay', 'btn-green', () => approveSub(s.id)));
           row.appendChild(button('Reject', 'btn-red', () => rejectSub(s.id)));
           card.appendChild(row);
+        }
+        if (['credited', 'rejected'].includes(s.status)) {
+          card.appendChild(button('🗑 Delete', 'btn-red', async () => {
+            if (!confirm('Delete this proof from the panel?')) return;
+            await api('/admin-api/orders/proofs/delete', { id: s.id });
+            card.remove();
+          }));
         }
         box.appendChild(card);
       }
