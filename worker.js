@@ -917,6 +917,13 @@ async function isBanned(env, userId) {
   return !!row;
 }
 
+// Banned users can still reach support to appeal
+function sendBanned(env, chatId) {
+  const username = env.SUPPORT_BOT_USERNAME || "dragon_supports_bot";
+  return sendMessage(env, chatId, "⛔ You are banned.\n\nIf this was a mistake, contact admin.",
+    { inline_keyboard: [[{ text: "🆘 Contact Admin", url: `https://t.me/${username}` }]] });
+}
+
 async function isSuspended(env, userId) {
   const row = await env.DB.prepare(`SELECT status FROM users WHERE telegram_id = ?`).bind(String(userId)).first();
   return row?.status === "suspended";
@@ -979,7 +986,7 @@ async function handleCallback(env, callback, ctx) {
   const messageId = callback.message.message_id;
   const user = callback.from;
   await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
-  if (await isBanned(env, user.id)) return sendMessage(env, chatId, "⛔ You are banned.");
+  if (await isBanned(env, user.id)) return sendBanned(env, chatId);
   if (messageId) await deleteMessage(env, chatId, messageId);
 
   if (String(user.id) === OWNER_ID && (data.startsWith("adm_") || data.startsWith("bc_"))) {
@@ -1017,7 +1024,7 @@ async function handleMessage(env, message, ctx) {
   const chatId = message.chat.id;
   const user = message.from;
   if (!user) return;
-  if (await isBanned(env, user.id)) return sendMessage(env, chatId, "⛔ You are banned.");
+  if (await isBanned(env, user.id)) return sendBanned(env, chatId);
 
   if (String(user.id) === OWNER_ID && message.chat.type === "private" && message.text) {
     if (await handleInviteCommand(env, chatId, message.text.trim())) return;
