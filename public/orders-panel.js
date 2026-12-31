@@ -101,13 +101,36 @@
   const extra = el('div');
   document.getElementById('tab-dash').appendChild(extra);
   tabs.firstElementChild.addEventListener('click', () => loadStats());
-  let statDays = 1;
+  let statDays = 1, statRange = '', orderRange = '';
+
+  // From / To picker. Returns a row that calls pick with a query string
+  function datePicker(current, pick) {
+    const saved = new URLSearchParams(current);
+    const row = el('div', '', 'flex');
+    const inputs = ['from', 'to'].map(name => {
+      const input = el('input');
+      input.type = 'date';
+      input.title = name;
+      input.value = saved.get(name) || '';
+      input.style.flex = '1';
+      input.style.minWidth = '0';
+      row.appendChild(input);
+      return input;
+    });
+    row.appendChild(button('Show', 'btn-blue', async () => {
+      const [from, to] = inputs.map(i => i.value);
+      if (!from || !to || from > to) return alert('Choose a From date and a later To date.');
+      pick(`&from=${from}&to=${to}`);
+    }));
+    return row;
+  }
 
   async function loadStats() {
     try {
-      const d = await api('/admin-api/orders/stats?days=' + statDays);
+      const d = await api('/admin-api/orders/stats?days=' + statDays + statRange);
       extra.textContent = '';
-      extra.appendChild(chips([['Today', 1], ['7 days', 7], ['30 days', 30], ['All', 0]], statDays, v => { statDays = v; loadStats(); }));
+      extra.appendChild(chips([['Today', 1], ['7 days', 7], ['30 days', 30], ['All', 0]], statRange ? null : statDays, v => { statDays = v; statRange = ''; loadStats(); }));
+      extra.appendChild(datePicker(statRange, q => { statRange = q; loadStats(); }));
       const section = (name, rows) => {
         const card = el('div', '', 'card');
         card.appendChild(el('div', name, 'user-name'));
@@ -125,6 +148,50 @@
     } catch (e) { extra.textContent = 'Error: ' + e.message; }
   }
   loadStats();
+
+  // Proofs: the advertiser's examples next to the earner's screenshot
+  const status = document.getElementById('proof-status');
+  status.innerHTML = '';
+  [['all', 'All proofs'], ['pending_advertiser', 'Waiting for advertiser'], ['pending_admin', 'Submitted by advertiser'],
+   ['escalated', 'Escalated'], ['credited', 'Paid'], ['rejected', 'Rejected']].forEach(([value, label]) => status.add(new Option(label, value)));
+
+  // Screenshots need the admin login header, so they are fetched and then shown
+  async function picture(box, label, fileId) {
+    box.appendChild(el('div', label, 'proof-label'));
+    const img = el('img', '', 'proof-img');
+    box.appendChild(img);
+    try {
+      const res = await fetch('/admin-api/file?file_id=' + encodeURIComponent(fileId), { headers: { 'X-Telegram-Init-Data': initData } });
+      if (!res.ok) throw new Error();
+      img.src = URL.createObjectURL(await res.blob());
+    } catch { img.replaceWith(el('div', 'Could not load this image.', 'user-meta')); }
+  }
+
+  window.loadSubmissions = async () => {
+    const box = document.getElementById('submissions-list');
+    box.textContent = 'Loading...';
+    try {
+      const d = await api('/admin-api/orders/proofs?status=' + status.value);
+      box.textContent = d.results.length ? '' : 'No proofs in this list.';
+      for (const s of d.results) {
+        const card = el('div', '', 'card');
+        card.appendChild(el('div', `Task #${s.task_id}: ${s.title} (${Number(s.reward).toLocaleString()} DRAGON)`, 'user-name'));
+        card.appendChild(el('div', `${s.status} · Advertiser ${s.advertiser_id} · Earner ${s.telegram_id}`, 'user-meta'));
+        if (s.instructions) card.appendChild(el('div', s.instructions, 'user-meta'));
+        let examples = [];
+        try { examples = JSON.parse(s.reference_screenshots || '[]'); } catch {}
+        if (Array.isArray(examples)) examples.forEach((id, i) => picture(card, `Advertiser example ${i + 1}`, id));
+        picture(card, 'Earner screenshot', s.proof_file_id);
+        if (['pending', 'pending_admin', 'escalated'].includes(s.status)) {
+          const row = el('div', '', 'flex');
+          row.appendChild(button('Approve & Pay', 'btn-green', () => approveSub(s.id)));
+          row.appendChild(button('Reject', 'btn-red', () => rejectSub(s.id)));
+          card.appendChild(row);
+        }
+        box.appendChild(card);
+      }
+    } catch (e) { box.textContent = 'Error: ' + e.message; }
+  };
 
   // Orders, grouped by category
   let orderDays = 30, orderType = 'All';
@@ -157,9 +224,10 @@
   async function loadOrders() {
     orders.textContent = 'Loading...';
     try {
-      const d = await api('/admin-api/orders?days=' + orderDays);
+      const d = await api('/admin-api/orders?days=' + orderDays + orderRange);
       orders.textContent = '';
-      orders.appendChild(chips([['Today', 1], ['Last 7 days', 7], ['Last 30 days', 30]], orderDays, v => { orderDays = v; loadOrders(); }));
+      orders.appendChild(chips([['Today', 1], ['Last 7 days', 7], ['Last 30 days', 30]], orderRange ? null : orderDays, v => { orderDays = v; orderRange = ''; loadOrders(); }));
+      orders.appendChild(datePicker(orderRange, q => { orderRange = q; loadOrders(); }));
       if (!d.results.length) orders.appendChild(el('div', 'No orders in this period.', 'card'));
       orders.appendChild(chips([['All', 'All'], ...CATEGORIES.map(([name]) => [name, name])], orderType, v => { orderType = v; loadOrders(); }));
       const shown = CATEGORIES.filter(([name]) => orderType === 'All' || name === orderType);
