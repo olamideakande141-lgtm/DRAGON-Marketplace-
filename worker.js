@@ -9,7 +9,7 @@ import {
   promptReport, receiveReportReason, handleAdvertiserCallback, receiveRejectReason 
 } from "./verify.js";
 import { handleSupportWebhook } from "./support-webhook.js";
-import { askReferral, skipReferral, saveReferral, listBotTasks } from "./botlink.js";
+import { askReferral, skipReferral, saveReferral, listBotTasks, showBotTask } from "./botlink.js";
 import { recordOrderJoin, notifyCompleted } from "./orders.js";
 import { showBoostTasks, checkBoost, expireBoosts } from "./boost.js";
 import { handleInviteCommand } from "./invites.js";
@@ -1008,6 +1008,11 @@ async function handleCallback(env, callback, ctx) {
   if (data.startsWith("earn_cat_") || data === "earn_back" || data.startsWith("task_check_")) {
     const blockedUntil = await earnBlockedUntil(env, user.id);
     if (blockedUntil) return sendMessage(env, chatId, earnBlockText(blockedUntil));
+  }
+  if (data.startsWith("bot_open_")) {
+    const blocked = await earnBlockedUntil(env, user.id);
+    if (blocked) return sendMessage(env, chatId, earnBlockText(blocked));
+    return showBotTask(env, chatId, user, data.replace("bot_open_", ""));
   }
   if (data === "earn_cat_bots_ordinary") return listBotTasks(env, chatId, user);
   if (data === "earn_cat_miniapp" || data === "earn_cat_bots_webapp") return listBotTasks(env, chatId, user, "miniapp_action");
